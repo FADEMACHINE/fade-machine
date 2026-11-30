@@ -378,7 +378,7 @@ def two_way_frame(df):
     need = [r for r in rows if _val(r, "spread_line") is None]
     if need:   # older picks: fetch closing lines in parallel (cached 12 hours)
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(ats_line, need))
     out = []
     for r in rows:
@@ -417,8 +417,15 @@ def record_lines(df):
     if tw.empty:
         return ["no graded picks yet"]
     t = two_way_table(tw)
-    return [f"{k:<11} ML {v['Moneyline']} ({v['ML units']}u) | spread {v['Spread']} ({v['Spread units']}u)"
-            for k, v in t.iterrows()]
+    out = [f"{k:<11} ML {v['Moneyline']} ({v['ML units']}u) | spread {v['Spread']} ({v['Spread units']}u)"
+           for k, v in t.iterrows()]
+    missing = int(tw["ats"].isna().sum())
+    if missing:
+        import cbb_matchups
+        err = cbb_matchups.FETCH_ERRORS
+        out.append(f"{missing} pick(s) have no spread result"
+                   + (f" ({err['n']} ESPN fetches failed, last: {err['last']})" if err["n"] else ""))
+    return out
 
 
 def render_two_way(df):

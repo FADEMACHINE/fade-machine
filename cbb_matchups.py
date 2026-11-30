@@ -10,6 +10,7 @@ For a game the model likes:
 Informational only: it hasn't been backtested, so it doesn't change whether a
 game qualifies. Real data only: ESPN scores and saved DraftKings closing lines.
 """
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
@@ -23,18 +24,44 @@ RECENT = 3
 FORM_EDGE = 3.0   # points vs the line before recent form counts as backing / arguing against
 
 
-@st.cache_data(ttl=12 * 3600, show_spinner=False, max_entries=2000)
+FETCH_ERRORS = {"n": 0, "last": ""}   # summary fetches that failed after retries (for the job log)
+
+
+class _FetchFailed(Exception):
+    """Raised inside the cached function so a failed fetch isn't cached."""
+
+
+def _get_summary(event_id):
+    last = None
+    for attempt in range(3):
+        try:
+            r = requests.get(SUMMARY, params={"event": event_id}, timeout=20)
+            if r.status_code == 200:
+                return r.json()
+            last = f"HTTP {r.status_code}"
+        except Exception as e:
+            last = type(e).__name__
+        time.sleep(1.5 * (attempt + 1))
+    raise _FetchFailed(last)
+
+
 def _dk_close(event_id):
     """DraftKings closing spread for a game, from ESPN's game summary:
-    {"by_team": {team_id: line}, "by_side": {"home"|"away": (line, odds)}}.
-    Matched by team id, never by home/away label alone."""
-    empty = {"by_team": {}, "by_side": {}, "by_name": {}}
+    {"by_team": {team_id: line}, "by_side": {"home"|"away": (line, odds)},
+     "by_name": {team name: (line, odds)}}. Failed fetches return empty and
+    aren't cached, so the next call tries again."""
     try:
-        r = requests.get(SUMMARY, params={"event": event_id}, timeout=20)
-        r.raise_for_status()
-        s = r.json()
-    except Exception:
-        return empty
+        return _dk_close_cached(str(event_id))
+    except _FetchFailed as e:
+        FETCH_ERRORS["n"] += 1
+        FETCH_ERRORS["last"] = str(e)
+        return {"by_team": {}, "by_side": {}, "by_name": {}}
+
+
+@st.cache_data(ttl=12 * 3600, show_spinner=False, max_entries=2000)
+def _dk_close_cached(event_id):
+    empty = {"by_team": {}, "by_side": {}, "by_name": {}}
+    s = _get_summary(event_id)
     comps = (s.get("header", {}).get("competitions") or [{}])[0].get("competitors") or []
     dk = next((p for p in s.get("pickcenter") or [] if (p.get("provider") or {}).get("name") == "DraftKings"), None)
     if not dk or not comps:
@@ -105,7 +132,7 @@ def prefetch(games_and_sides, season_games):
         for tid in (g["home_id"], g["away_id"]):
             tg = _team_games(season_games, tid, g["et_date"])
             ids.update(tg.tail(RECENT)["id"]) if not tg.empty else None
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(_dk_close, sorted(str(i) for i in ids)))
 
 
