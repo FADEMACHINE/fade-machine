@@ -69,6 +69,7 @@ Helper modules are imported by `app.py` and must not import `app.py` back
 
 ## Rules that matter
 
+- ESPN can swap home/away at neutral sites after a pick is saved: grade and look up closing lines by team name (`cbb_board._scores_for`, `closing_line(team=...)`), never by the saved side label alone. `db/regrade.sql` resets graded picks so they're graded again.
 - CollegeBasketballData's `/lines` mislabels home/away at some neutral-site games: never take historical prices from it; use ESPN's game-summary `pickcenter` (DraftKings) matched by team id.
 - **Real data only.** Never invent odds, lines, scores, ADP or trends. If real
   data is missing, skip it or show sample data clearly labelled as sample.
