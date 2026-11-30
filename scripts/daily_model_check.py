@@ -52,7 +52,11 @@ def main():
     # but not locked yet (the morning runs, every 20 minutes, until one gets
     # through), the afternoon rescan for late lines (about 4 PM ET), or a run
     # started by hand. Every other run only grades results, which uses ESPN.
-    manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" or "--force-top3" in sys.argv
+    # A run started by the scheduler (MODEL_AUTO=true) follows the same rules
+    # as a GitHub scheduled run; only a run started by a person always scores.
+    auto = os.environ.get("MODEL_AUTO", "").lower() == "true"
+    manual = ((os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and not auto)
+              or "--force-top3" in sys.argv)
     # Also score if the Top 3 is due but not locked yet (e.g. the lock hour was
     # moved in Master Settings): a free Supabase check decides.
     lock_pending = (not settings["model_paused"] and cbb_board.top3_due(today)
@@ -96,6 +100,12 @@ def main():
 
     graded = cbb_board.grade_all()
     print(f"Graded: {graded}")
+    for table, label in (("machine_top3", "MACHINE Top 3"), ("model_plays", "Checklist plays")):
+        df, err = cbb_board.load_table(table)
+        if not err and not df.empty:
+            print(f"{label} record:")
+            for line in cbb_board.record_lines(df):
+                print(f"  {line}")
     if cbb_board.SPLIT_SQL_MISSING["flag"]:
         problems.append("Split-bet columns are missing: run db/split_bets.sql in Supabase "
                         "(picks were saved as plain moneyline bets)")

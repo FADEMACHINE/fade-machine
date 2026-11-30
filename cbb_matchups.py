@@ -24,36 +24,56 @@ FORM_EDGE = 3.0   # points vs the line before recent form counts as backing / ar
 
 
 @st.cache_data(ttl=12 * 3600, show_spinner=False, max_entries=2000)
-def closing_spreads(event_id):
-    """{team_id: DraftKings closing spread} for a finished game, or {}.
-    Matched by team id, never by home/away label."""
+def _dk_close(event_id):
+    """DraftKings closing spread for a game, from ESPN's game summary:
+    {"by_team": {team_id: line}, "by_side": {"home"|"away": (line, odds)}}.
+    Matched by team id, never by home/away label alone."""
+    empty = {"by_team": {}, "by_side": {}}
     try:
         r = requests.get(SUMMARY, params={"event": event_id}, timeout=20)
         r.raise_for_status()
         s = r.json()
     except Exception:
-        return {}
+        return empty
     comps = (s.get("header", {}).get("competitions") or [{}])[0].get("competitors") or []
     dk = next((p for p in s.get("pickcenter") or [] if (p.get("provider") or {}).get("name") == "DraftKings"), None)
     if not dk or not comps:
-        return {}
-    out, abbr = {}, {}
+        return empty
+    legs, abbr, side_of = {}, {}, {}
     for c in comps:
         leg = (((dk.get("pointSpread") or {}).get(c.get("homeAway")) or {}).get("close") or {})
         try:
-            out[str(c["team"]["id"])] = float(str(leg.get("line")).replace("+", ""))
-            abbr[str(c["team"]["id"])] = (c["team"].get("abbreviation") or "").upper()
+            tid = str(c["team"]["id"])
+            line = float(str(leg.get("line")).replace("+", ""))
         except (TypeError, ValueError, KeyError):
             continue
+        try:
+            odds = int(float(str(leg.get("odds")).replace("+", "")))
+        except (TypeError, ValueError):
+            odds = None
+        legs[tid] = (line, odds)
+        abbr[tid] = (c["team"].get("abbreviation") or "").upper()
+        side_of[tid] = c.get("homeAway")
     # Same guard as cbb_data: the "ABBR -x.x" summary names the favourite; if
     # the spreads are on the wrong teams, swap them.
     fav = (dk.get("details") or "").rsplit(" ", 1)[0].strip().upper()
-    if len(out) == 2 and fav in abbr.values():
+    if len(legs) == 2 and fav in abbr.values():
         fav_id = next(t for t, a in abbr.items() if a == fav)
-        if out[fav_id] > 0:
-            a_, b_ = list(out)
-            out = {a_: out[b_], b_: out[a_]}
-    return out
+        if legs[fav_id][0] > 0:
+            a_, b_ = list(legs)
+            legs = {a_: legs[b_], b_: legs[a_]}
+    return {"by_team": {t: v[0] for t, v in legs.items()},
+            "by_side": {side_of[t]: v for t, v in legs.items() if side_of.get(t) in ("home", "away")}}
+
+
+def closing_spreads(event_id):
+    """{team_id: DraftKings closing spread} for a finished game, or {}."""
+    return _dk_close(str(event_id))["by_team"]
+
+
+def closing_line(event_id, side):
+    """(DraftKings closing spread, price) for one side of a game, or None."""
+    return _dk_close(str(event_id))["by_side"].get(side)
 
 
 def _team_games(season_games, team_id, before_day):
@@ -79,7 +99,7 @@ def prefetch(games_and_sides, season_games):
             tg = _team_games(season_games, tid, g["et_date"])
             ids.update(tg.tail(RECENT)["id"]) if not tg.empty else None
     with ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(closing_spreads, sorted(ids)))
+        list(pool.map(_dk_close, sorted(str(i) for i in ids)))
 
 
 def context(g, side, season_games):
