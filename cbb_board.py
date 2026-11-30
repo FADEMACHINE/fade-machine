@@ -247,6 +247,16 @@ def load_table(table):
     return df, None
 
 
+def _scores_for(p, g):
+    """(score of the pick row's home team, score of its away team), matched by
+    team name. ESPN sometimes swaps home and away at neutral sites after a pick
+    is saved; matching by the home/away label then grades the wrong team."""
+    by_name = {g["home"]: g["home_score"], g["away"]: g["away_score"]}
+    if p["home"] in by_name and p["away"] in by_name and p["home"] != p["away"]:
+        return by_name[p["home"]], by_name[p["away"]]
+    return g["home_score"], g["away_score"]
+
+
 def grade_pending(board, table):
     """Grade pending picks whose games have finished, from ESPN finals."""
     c = _client()
@@ -270,15 +280,15 @@ def grade_pending(board, table):
             if g["state"] != "post":
                 continue
             status = "void"   # over without a result: postponed / cancelled
-        else:
-            mine, theirs = ((g["home_score"], g["away_score"]) if p["side"] == "home"
-                            else (g["away_score"], g["home_score"]))
+        hs, as_ = _scores_for(p, g)
+        if g["completed"]:
+            mine, theirs = (hs, as_) if p["side"] == "home" else (as_, hs)
             status = "won" if mine > theirs else "lost" if mine < theirs else "push"
         try:
             (c.table(table).update({
                 "status": status,
-                "home_score": None if pd.isna(g["home_score"]) else int(g["home_score"]),
-                "away_score": None if pd.isna(g["away_score"]) else int(g["away_score"]),
+                "home_score": None if pd.isna(hs) else int(hs),
+                "away_score": None if pd.isna(as_) else int(as_),
                 "graded_at": now.isoformat(),
             }).eq("id", p["id"]).eq("status", "pending").execute())
             graded += 1
@@ -355,7 +365,7 @@ def ats_line(r):
         odds = _val(r, "spread_odds")
         return float(line), None if odds is None else int(odds)
     import cbb_matchups
-    return cbb_matchups.closing_line(r["game_id"], r["side"])
+    return cbb_matchups.closing_line(r["game_id"], r["side"], team=r.get("team"))
 
 
 def two_way_frame(df):

@@ -28,7 +28,7 @@ def _dk_close(event_id):
     """DraftKings closing spread for a game, from ESPN's game summary:
     {"by_team": {team_id: line}, "by_side": {"home"|"away": (line, odds)}}.
     Matched by team id, never by home/away label alone."""
-    empty = {"by_team": {}, "by_side": {}}
+    empty = {"by_team": {}, "by_side": {}, "by_name": {}}
     try:
         r = requests.get(SUMMARY, params={"event": event_id}, timeout=20)
         r.raise_for_status()
@@ -39,7 +39,7 @@ def _dk_close(event_id):
     dk = next((p for p in s.get("pickcenter") or [] if (p.get("provider") or {}).get("name") == "DraftKings"), None)
     if not dk or not comps:
         return empty
-    legs, abbr, side_of = {}, {}, {}
+    legs, abbr, side_of, name_of = {}, {}, {}, {}
     for c in comps:
         leg = (((dk.get("pointSpread") or {}).get(c.get("homeAway")) or {}).get("close") or {})
         try:
@@ -54,6 +54,7 @@ def _dk_close(event_id):
         legs[tid] = (line, odds)
         abbr[tid] = (c["team"].get("abbreviation") or "").upper()
         side_of[tid] = c.get("homeAway")
+        name_of[tid] = c["team"].get("displayName") or c["team"].get("location")
     # Same guard as cbb_data: the "ABBR -x.x" summary names the favourite; if
     # the spreads are on the wrong teams, swap them.
     fav = (dk.get("details") or "").rsplit(" ", 1)[0].strip().upper()
@@ -63,7 +64,8 @@ def _dk_close(event_id):
             a_, b_ = list(legs)
             legs = {a_: legs[b_], b_: legs[a_]}
     return {"by_team": {t: v[0] for t, v in legs.items()},
-            "by_side": {side_of[t]: v for t, v in legs.items() if side_of.get(t) in ("home", "away")}}
+            "by_side": {side_of[t]: v for t, v in legs.items() if side_of.get(t) in ("home", "away")},
+            "by_name": {name_of[t]: v for t, v in legs.items() if name_of.get(t)}}
 
 
 def closing_spreads(event_id):
@@ -71,9 +73,14 @@ def closing_spreads(event_id):
     return _dk_close(str(event_id))["by_team"]
 
 
-def closing_line(event_id, side):
-    """(DraftKings closing spread, price) for one side of a game, or None."""
-    return _dk_close(str(event_id))["by_side"].get(side)
+def closing_line(event_id, side, team=None):
+    """(DraftKings closing spread, price) for one team in a game, or None.
+    Matched by team name when given (ESPN can swap home/away at neutral sites
+    after a pick is saved), else by side."""
+    dk = _dk_close(str(event_id))
+    if team and team in dk.get("by_name", {}):
+        return dk["by_name"][team]
+    return dk["by_side"].get(side)
 
 
 def _team_games(season_games, team_id, before_day):
