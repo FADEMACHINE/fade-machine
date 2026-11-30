@@ -114,5 +114,26 @@ def main():
     return 1 if problems else 0
 
 
+
+
+def _debug_dump():
+    """Temporary: print the saved Top 3 rows and their closing lines."""
+    import traceback
+    import cbb_matchups
+    df, err = cbb_board.load_table("machine_top3")
+    print("DEBUG cols:", list(df.columns), err)
+    for r in df.sort_values(["game_date", "rank"]).to_dict("records"):
+        try:
+            cl = cbb_matchups.closing_line(r["game_id"], r["side"])
+            raw = cbb_matchups._dk_close(str(r["game_id"]))
+        except Exception:
+            cl, raw = "ERR " + traceback.format_exc()[-300:], None
+        print("DEBUG", r["game_date"], r["rank"], r["team"], r["side"], r["ml"], r["status"],
+              r.get("home_score"), r.get("away_score"), r["home"], "|", r["away"], r["game_id"],
+              r.get("spread_line"), "close:", cl, raw)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    rc = main()
+    _debug_dump()
+    sys.exit(rc)
