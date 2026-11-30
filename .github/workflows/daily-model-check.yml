@@ -4,20 +4,26 @@ name: Daily MACHINE MODEL check
 # plays, locks the day's Top 3 and grades finished picks (scripts/daily_model_check.py).
 # Times are UTC (ET is UTC-5 in winter, UTC-4 in summer).
 #
-# GitHub often delays or drops scheduled runs, and a single 10 AM run missed
-# almost every morning. So the lock window has a run every 20 minutes from
-# about 10 AM to 1 PM ET: the first one that gets through locks the Top 3, and
-# the rest just grade (no API calls). 21:17 UTC is the 4 PM ET rescan for late
-# lines; the evening and overnight runs grade West Coast finals.
+# GitHub drops many scheduled runs (most days only a few of ~15 got through),
+# so the main schedule is now a Claude scheduled task that starts this workflow
+# by hand (workflow_dispatch with auto=true) at about 10:40 AM, 4:40 PM and
+# 11:40 PM ET; those runs always start. The crons below are a light backup:
+# around 11 AM and noon ET for the Top 3 lock, 4 PM ET for the late-line
+# rescan and 1 AM ET to grade West Coast finals. Runs that find nothing to do
+# only grade (no API calls), so overlaps are harmless.
 on:
   schedule:
-    - cron: "7,27,47 15,16,17 * 11,12,1,2,3,4 *"
-    - cron: "17 19,21,23 * 11,12,1,2,3,4 *"
-    - cron: "17 1,3,5 * 11,12,1,2,3,4 *"
+    - cron: "52 15,16 * 11,12,1,2,3,4 *"
+    - cron: "52 21 * 11,12,1,2,3,4 *"
+    - cron: "52 5 * 11,12,1,2,3,4 *"
   workflow_dispatch:
     inputs:
       force_top3:
         description: "Lock today's Top 3 now, even before 10 AM ET"
+        type: boolean
+        default: false
+      auto:
+        description: "Follow the normal schedule rules (used by the scheduler); off = always score"
         type: boolean
         default: false
 
@@ -48,4 +54,5 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           CBBD_API_KEY: ${{ secrets.CBBD_API_KEY }}
+          MODEL_AUTO: ${{ inputs.auto && 'true' || 'false' }}
         run: python scripts/daily_model_check.py ${{ inputs.force_top3 && '--force-top3' || '' }}

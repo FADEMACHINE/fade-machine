@@ -77,7 +77,11 @@ def bet_plan(ml, spread=None, spread_odds=None, stake=1.0, split=None):
     """
     split = DOG_SPLIT if split is None else split
     if ml < 0 or not split or spread is None or spread_odds is None:
-        return {"ml_stake": stake, "spread_stake": 0.0, "spread_line": None, "spread_odds": None}
+        # No split, but the pick side's spread is still saved so the pick can be
+        # graded against the spread too (spread_stake 0 means it isn't bet).
+        return {"ml_stake": stake, "spread_stake": 0.0,
+                "spread_line": None if spread is None else float(spread),
+                "spread_odds": None if spread_odds is None else int(spread_odds)}
     b = _payout(spread_odds)
     y = round(stake / (1 + b), 3)
     return {"ml_stake": round(stake - y, 3), "spread_stake": y,
@@ -339,6 +343,89 @@ def pick_units(r):
 
 def is_split(r):
     return bool(_val(r, "spread_stake")) and _val(r, "spread_line") is not None
+
+
+# ---- Two ways to grade: outright and against the spread ---------------------
+def ats_line(r):
+    """(spread, price) for the pick side: the line saved with the pick, or for
+    older picks saved without one, DraftKings' closing line from ESPN. None if
+    neither exists."""
+    line = _val(r, "spread_line")
+    if line is not None:
+        odds = _val(r, "spread_odds")
+        return float(line), None if odds is None else int(odds)
+    import cbb_matchups
+    return cbb_matchups.closing_line(r["game_id"], r["side"])
+
+
+def two_way_frame(df):
+    """Every graded pick with its moneyline result (did it win outright) and
+    spread result (did it cover), each as a flat 1-unit bet."""
+    done = df[df["status"].isin(["won", "lost", "push"])]
+    if done.empty:
+        return pd.DataFrame()
+    rows = done.to_dict("records")
+    need = [r for r in rows if _val(r, "spread_line") is None]
+    if need:   # older picks: fetch closing lines in parallel (cached 12 hours)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(ats_line, need))
+    out = []
+    for r in rows:
+        ml = int(r["ml"])
+        got, margin = ats_line(r), _margin(r)
+        ats = ats_u = None
+        if got and margin is not None:
+            cover = margin + got[0]
+            ats = "won" if cover > 0 else "lost" if cover < 0 else "push"
+            if got[1] is not None:
+                ats_u = _payout(got[1]) if ats == "won" else -1.0 if ats == "lost" else 0.0
+        out.append({"fav": ml < 0, "ml": r["status"], "ml_u": units(ml, r["status"]),
+                    "ats": ats, "ats_u": ats_u, "saved_line": _val(r, "spread_line") is not None})
+    return pd.DataFrame(out)
+
+
+def _wlp(res):
+    w, l, p = int((res == "won").sum()), int((res == "lost").sum()), int((res == "push").sum())
+    return f"{w}-{l}" + (f"-{p}" if p else "")
+
+
+def two_way_table(tw):
+    """Moneyline and spread records, all / favourites / underdogs."""
+    rows = {}
+    for label, part in (("All picks", tw), ("Favourites", tw[tw["fav"]]), ("Underdogs", tw[~tw["fav"]])):
+        a = part[part["ats"].notna()]
+        rows[label] = {"Moneyline": _wlp(part["ml"]), "ML units": f"{part['ml_u'].sum():+.2f}",
+                       "Spread": _wlp(a["ats"]) if not a.empty else "–",
+                       "Spread units": f"{a['ats_u'].dropna().sum():+.2f}" if not a.empty else "–"}
+    return pd.DataFrame(rows).T
+
+
+def record_lines(df):
+    """The two-way record as plain text (for the daily job's log)."""
+    tw = two_way_frame(df)
+    if tw.empty:
+        return ["no graded picks yet"]
+    t = two_way_table(tw)
+    return [f"{k:<11} ML {v['Moneyline']} ({v['ML units']}u) | spread {v['Spread']} ({v['Spread units']}u)"
+            for k, v in t.iterrows()]
+
+
+def render_two_way(df):
+    tw = two_way_frame(df)
+    if tw.empty:
+        return
+    st.markdown("**Moneyline vs spread**")
+    st.dataframe(two_way_table(tw), width="stretch")
+    graded_ats = tw["ats"].notna()
+    old = int((graded_ats & ~tw["saved_line"]).sum())
+    st.caption("Moneyline: did the pick win outright (1u at the locked price). Spread: did the same "
+               "team cover (1u at the spread price), so an underdog that loses close still counts. "
+               "Each pick appears in both."
+               + (f" {old} older pick{'s' if old != 1 else ''} saved without a spread use DraftKings' "
+                  "closing spread." if old else "")
+               + (f" {int((~graded_ats).sum())} without a posted spread are left out of the spread record."
+                  if (~graded_ats).any() else ""))
 
 
 # ---- Real bets cross-check -------------------------------------------------
@@ -632,7 +719,9 @@ def render_board():
             st.info("No Top 3 picks yet. The first set locks in at the next daily check.")
         else:
             top, rec = _record(top)
+            st.caption("As bet: favourites 1u on the moneyline; underdogs split so losing but covering breaks even.")
             _metrics(rec)
+            render_two_way(top)
             top = top.sort_values(["game_date", "rank"], ascending=[False, True])
             today = datetime.now(cd.ET).date()
             todays = top[top["game_date"] == today]
@@ -667,6 +756,7 @@ def render_board():
         return
     board, rec = _record(board)
     _metrics(rec)
+    render_two_way(board)
     show_all = len(board) > 20 and st.checkbox(f"Show all {len(board)} plays", key="plays_all")
     render_pick_cards(board, bet, limit=None if show_all else 20)
     if not auth_store.signed_in():
