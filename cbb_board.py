@@ -308,6 +308,35 @@ def grade_all():
     return out
 
 
+def save_closing_lines(table):
+    """Store DraftKings' closing spread on graded picks saved without a spread,
+    so the spread record no longer depends on ESPN answering every run (from
+    GitHub's servers its summaries sometimes come back without betting lines).
+    Only fills empty spread_line/spread_odds; never touches stakes, so the
+    money result is unchanged. Returns how many picks were filled."""
+    c = _client()
+    df, err = load_table(table)
+    if c is None or err or df.empty or "spread_line" not in df.columns:
+        return 0
+    done = df[df["status"].isin(["won", "lost", "push"]) & df["spread_line"].isna()]
+    import cbb_matchups
+    saved = 0
+    for r in done.to_dict("records"):
+        got = cbb_matchups.closing_line(r["game_id"], r["side"], team=r.get("team"))
+        if not got:
+            continue
+        try:
+            (c.table(table).update({"spread_line": float(got[0]),
+                                    "spread_odds": None if got[1] is None else int(got[1])})
+             .eq("id", r["id"]).is_("spread_line", "null").execute())
+            saved += 1
+        except Exception:
+            continue
+    if saved:
+        load_table.clear()
+    return saved
+
+
 def units(ml, status):
     """Profit for a flat 1-unit moneyline stake."""
     if status == "won":
@@ -422,9 +451,10 @@ def record_lines(df):
     missing = int(tw["ats"].isna().sum())
     if missing:
         import cbb_matchups
-        err = cbb_matchups.FETCH_ERRORS
+        err, no_line = cbb_matchups.FETCH_ERRORS, cbb_matchups.NO_LINE["n"]
         out.append(f"{missing} pick(s) have no spread result"
-                   + (f" ({err['n']} ESPN fetches failed, last: {err['last']})" if err["n"] else ""))
+                   + (f" ({err['n']} ESPN fetches failed, last: {err['last']})" if err["n"] else "")
+                   + (f" ({no_line} ESPN summaries had no DraftKings line)" if no_line else ""))
     return out
 
 
