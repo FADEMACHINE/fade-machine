@@ -100,9 +100,6 @@ def main():
 
     graded = cbb_board.grade_all()
     print(f"Graded: {graded}")
-    filled = {t: cbb_board.save_closing_lines(t) for t in cbb_board.TABLES}
-    if any(filled.values()):
-        print(f"Saved DraftKings closing spreads: {filled}")
     for table, label in (("machine_top3", "MACHINE Top 3"), ("model_plays", "Checklist plays")):
         df, err = cbb_board.load_table(table)
         if not err and not df.empty:
