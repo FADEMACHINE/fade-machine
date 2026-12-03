@@ -25,10 +25,16 @@ FORM_EDGE = 3.0   # points vs the line before recent form counts as backing / ar
 
 
 FETCH_ERRORS = {"n": 0, "last": ""}   # summary fetches that failed after retries (for the job log)
+NO_LINE = {"n": 0}                    # summaries that came back without a DraftKings line
 
 
 class _FetchFailed(Exception):
     """Raised inside the cached function so a failed fetch isn't cached."""
+
+
+class _NoLine(Exception):
+    """ESPN answered without a DraftKings line. Not cached either: from GitHub's
+    servers ESPN sometimes leaves the lines out, and a later call gets them."""
 
 
 def _get_summary(event_id):
@@ -55,7 +61,9 @@ def _dk_close(event_id):
     except _FetchFailed as e:
         FETCH_ERRORS["n"] += 1
         FETCH_ERRORS["last"] = str(e)
-        return {"by_team": {}, "by_side": {}, "by_name": {}}
+    except _NoLine:
+        NO_LINE["n"] += 1
+    return {"by_team": {}, "by_side": {}, "by_name": {}}
 
 
 @st.cache_data(ttl=12 * 3600, show_spinner=False, max_entries=2000)
@@ -65,7 +73,7 @@ def _dk_close_cached(event_id):
     comps = (s.get("header", {}).get("competitions") or [{}])[0].get("competitors") or []
     dk = next((p for p in s.get("pickcenter") or [] if (p.get("provider") or {}).get("name") == "DraftKings"), None)
     if not dk or not comps:
-        return empty
+        raise _NoLine()
     legs, abbr, side_of, name_of = {}, {}, {}, {}
     for c in comps:
         leg = (((dk.get("pointSpread") or {}).get(c.get("homeAway")) or {}).get("close") or {})

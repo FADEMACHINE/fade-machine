@@ -284,14 +284,24 @@ def grade_pending(board, table):
         if g["completed"]:
             mine, theirs = (hs, as_) if p["side"] == "home" else (as_, hs)
             status = "won" if mine > theirs else "lost" if mine < theirs else "push"
+        row = {
+            "status": status,
+            "home_score": None if pd.isna(hs) else int(hs),
+            "away_score": None if pd.isna(as_) else int(as_),
+            "graded_at": now.isoformat(),
+        }
+        # Picks saved without a spread get DraftKings' closing spread stored
+        # now, while grading: the database only lets pending picks be edited,
+        # and ESPN doesn't always return lines to GitHub's servers later.
+        if status != "void" and "spread_line" in p and _val(p, "spread_line") is None:
+            import cbb_matchups
+            got = cbb_matchups.closing_line(p["game_id"], p["side"], team=p.get("team"))
+            if got:
+                row["spread_line"] = float(got[0])
+                row["spread_odds"] = None if got[1] is None else int(got[1])
         try:
-            (c.table(table).update({
-                "status": status,
-                "home_score": None if pd.isna(hs) else int(hs),
-                "away_score": None if pd.isna(as_) else int(as_),
-                "graded_at": now.isoformat(),
-            }).eq("id", p["id"]).eq("status", "pending").execute())
-            graded += 1
+            res = c.table(table).update(row).eq("id", p["id"]).eq("status", "pending").execute()
+            graded += 1 if res.data else 0
         except Exception:
             continue
     if graded:
@@ -422,9 +432,10 @@ def record_lines(df):
     missing = int(tw["ats"].isna().sum())
     if missing:
         import cbb_matchups
-        err = cbb_matchups.FETCH_ERRORS
+        err, no_line = cbb_matchups.FETCH_ERRORS, cbb_matchups.NO_LINE["n"]
         out.append(f"{missing} pick(s) have no spread result"
-                   + (f" ({err['n']} ESPN fetches failed, last: {err['last']})" if err["n"] else ""))
+                   + (f" ({err['n']} ESPN fetches failed, last: {err['last']})" if err["n"] else "")
+                   + (f" ({no_line} ESPN summaries had no DraftKings line)" if no_line else ""))
     return out
 
 
