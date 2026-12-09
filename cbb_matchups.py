@@ -63,19 +63,23 @@ def _dk_close(event_id):
         FETCH_ERRORS["last"] = str(e)
     except _NoLine:
         NO_LINE["n"] += 1
-    return {"by_team": {}, "by_side": {}, "by_name": {}}
+    return {"by_team": {}, "by_side": {}, "by_name": {}, "ml_by_side": {}, "ml_by_name": {}}
 
 
 @st.cache_data(ttl=12 * 3600, show_spinner=False, max_entries=2000)
 def _dk_close_cached(event_id):
-    empty = {"by_team": {}, "by_side": {}, "by_name": {}}
     s = _get_summary(event_id)
     comps = (s.get("header", {}).get("competitions") or [{}])[0].get("competitors") or []
     dk = next((p for p in s.get("pickcenter") or [] if (p.get("provider") or {}).get("name") == "DraftKings"), None)
     if not dk or not comps:
         raise _NoLine()
-    legs, abbr, side_of, name_of = {}, {}, {}, {}
+    legs, mls, abbr, side_of, name_of = {}, {}, {}, {}, {}
     for c in comps:
+        ml_leg = (((dk.get("moneyline") or {}).get(c.get("homeAway")) or {}).get("close") or {})
+        try:
+            mls[str(c["team"]["id"])] = int(float(str(ml_leg.get("odds")).replace("+", "")))
+        except (TypeError, ValueError, KeyError):
+            pass
         leg = (((dk.get("pointSpread") or {}).get(c.get("homeAway")) or {}).get("close") or {})
         try:
             tid = str(c["team"]["id"])
@@ -98,7 +102,15 @@ def _dk_close_cached(event_id):
         if legs[fav_id][0] > 0:
             a_, b_ = list(legs)
             legs = {a_: legs[b_], b_: legs[a_]}
-    return {"by_team": {t: v[0] for t, v in legs.items()},
+    # Moneylines get the same guard: the favourite must carry the negative price.
+    if len(mls) == 2 and fav in abbr.values():
+        fav_id = next(t for t, a in abbr.items() if a == fav)
+        if fav_id in mls and mls[fav_id] > 0:
+            a_, b_ = list(mls)
+            mls = {a_: mls[b_], b_: mls[a_]}
+    return {"ml_by_side": {side_of[t]: v for t, v in mls.items() if side_of.get(t) in ("home", "away")},
+            "ml_by_name": {name_of[t]: v for t, v in mls.items() if name_of.get(t)},
+            "by_team": {t: v[0] for t, v in legs.items()},
             "by_side": {side_of[t]: v for t, v in legs.items() if side_of.get(t) in ("home", "away")},
             "by_name": {name_of[t]: v for t, v in legs.items() if name_of.get(t)}}
 
@@ -210,3 +222,12 @@ def render(g, side, season_games, pick_spread, ml):
         st.caption(f"{t['name']}: " + " · ".join(parts) + summary)
     for c in ctx["common"]:
         st.caption(f"Common opponent {c['opp']}: pick {c['pick']} · other side {c['other']}")
+
+
+def closing_ml(event_id, side, team=None):
+    """DraftKings' closing moneyline for one team in a game, or None.
+    Matched by team name when given, else by side (see closing_line)."""
+    dk = _dk_close(str(event_id))
+    if team and team in dk.get("ml_by_name", {}):
+        return dk["ml_by_name"][team]
+    return dk.get("ml_by_side", {}).get(side)
