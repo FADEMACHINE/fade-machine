@@ -299,6 +299,16 @@ def grade_pending(board, table):
             if got:
                 row["spread_line"] = float(got[0])
                 row["spread_odds"] = None if got[1] is None else int(got[1])
+        # Closing moneyline and spread for the line-movement report, once
+        # db/closing_lines.sql has added the columns (checked on the row).
+        if status != "void" and "close_ml" in p and _val(p, "close_ml") is None:
+            import cbb_matchups
+            cm = cbb_matchups.closing_ml(p["game_id"], p["side"], team=p.get("team"))
+            cs = cbb_matchups.closing_line(p["game_id"], p["side"], team=p.get("team"))
+            if cm is not None:
+                row["close_ml"] = int(cm)
+            if cs:
+                row["close_spread"] = float(cs[0])
         try:
             res = c.table(table).update(row).eq("id", p["id"]).eq("status", "pending").execute()
             graded += 1 if res.data else 0
@@ -401,8 +411,104 @@ def two_way_frame(df):
             if got[1] is not None:
                 ats_u = _payout(got[1]) if ats == "won" else -1.0 if ats == "lost" else 0.0
         out.append({"fav": ml < 0, "ml": r["status"], "ml_u": units(ml, r["status"]),
-                    "ats": ats, "ats_u": ats_u, "saved_line": _val(r, "spread_line") is not None})
+                    "ats": ats, "ats_u": ats_u, "saved_line": _val(r, "spread_line") is not None,
+                    "money": ("won" if pick_units(r) > 0 else "lost" if pick_units(r) < 0 else "push"),
+                    "money_u": pick_units(r)})
     return pd.DataFrame(out)
+
+
+# ---- Bet approaches: the same picks, bet four ways --------------------------
+APPROACHES = (
+    ("Favourites ML + underdogs spread",
+     "Favourites: 1u on the moneyline. Underdogs: 1u on the spread."),
+    ("As bet (current split)",
+     "Favourites: 1u on the moneyline. Underdogs: 1u split between moneyline and spread "
+     "so that losing but covering breaks even."),
+    ("Moneyline only", "Every pick: 1u on the moneyline at the locked price."),
+    ("Spread only", "Every pick: 1u on the spread at its spread price."),
+)
+
+
+def approach_table(tw):
+    """The full-season record of every graded pick under each bet approach.
+    Picks without a spread price are left out of the spread legs (counted)."""
+    rows = []
+    for name, how in APPROACHES:
+        if name.startswith("Favourites ML"):
+            fav, dog = tw[tw["fav"]], tw[~tw["fav"]]
+            dog = dog[dog["ats_u"].notna()]
+            res = pd.concat([fav["ml"], dog["ats"]])
+            u = pd.concat([fav["ml_u"], dog["ats_u"]])
+        elif name.startswith("As bet"):
+            res, u = tw["money"], tw["money_u"]
+        elif name.startswith("Moneyline"):
+            res, u = tw["ml"], tw["ml_u"]
+        else:
+            part = tw[tw["ats_u"].notna()]
+            res, u = part["ats"], part["ats_u"]
+        n = len(u)
+        rows.append({"Approach": name, "Record": _wlp(res) if n else "–",
+                     "Win %": f"{(res == 'won').sum() / max(1, (res != 'push').sum()) * 100:.0f}%" if n else "–",
+                     "Units": f"{u.sum():+.2f}" if n else "–",
+                     "ROI": f"{u.sum() / n * 100:+.1f}%" if n else "–",
+                     "Picks": n, "How it bets": how})
+    return pd.DataFrame(rows).set_index("Approach")
+
+
+# ---- Line movement after a pick locks ---------------------------------------
+def _implied(ml):
+    ml = int(ml)
+    return -ml / (-ml + 100) if ml < 0 else 100 / (ml + 100)
+
+
+def line_moves(df):
+    """How DraftKings' closing line compares with the price each graded pick
+    locked at. Moneyline: did the team's win chance implied by the price go up
+    (the market moved our way)? Underdog spread bets: points gained or lost
+    between the locked spread and the close. Uses the stored closing lines
+    (db/closing_lines.sql), falling back to ESPN for picks without them."""
+    import cbb_matchups
+    done = df[df["status"].isin(["won", "lost", "push"])]
+    need = [r for r in done.to_dict("records") if _val(r, "close_ml") is None]
+    if need:   # fetch ESPN summaries in parallel (cached 12 hours)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda r: cbb_matchups.closing_ml(r["game_id"], r["side"], team=r.get("team")), need))
+    ml_moves, sp_moves = [], []
+    for r in done.to_dict("records"):
+        close = _val(r, "close_ml")
+        if close is None:
+            close = cbb_matchups.closing_ml(r["game_id"], r["side"], team=r.get("team"))
+        if close is not None:
+            ml_moves.append((_implied(close) - _implied(r["ml"])) * 100)
+        # Spread movement only where the spread was saved when the pick locked
+        # (underdog split bets); older picks only ever had the closing spread.
+        if int(r["ml"]) > 0 and _val(r, "spread_stake") and _val(r, "spread_line") is not None:
+            cs = _val(r, "close_spread")
+            if cs is None:
+                got = cbb_matchups.closing_line(r["game_id"], r["side"], team=r.get("team"))
+                cs = got[0] if got else None
+            if cs is not None:
+                sp_moves.append(float(r["spread_line"]) - float(cs))
+    return {"n": len(done), "ml": ml_moves, "spread": sp_moves}
+
+
+def line_move_lines(lm):
+    """Plain-text summary of line_moves()."""
+    out = []
+    m = lm["ml"]
+    if m:
+        toward = sum(1 for x in m if x > 0.5)
+        away = sum(1 for x in m if x < -0.5)
+        out.append(f"Moneyline after lock: {toward} moved our way, {away} against, "
+                   f"{len(m) - toward - away} flat (avg {sum(m) / len(m):+.1f} pts win chance, "
+                   f"{len(m)} of {lm['n']} picks)")
+    s = lm["spread"]
+    if s:
+        beat = sum(1 for x in s if x > 0)
+        out.append(f"Underdog spreads after lock: beat the close {beat} of {len(s)}, "
+                   f"avg {sum(s) / len(s):+.1f} pts")
+    return out
 
 
 def _wlp(res):
@@ -429,6 +535,10 @@ def record_lines(df):
     t = two_way_table(tw)
     out = [f"{k:<11} ML {v['Moneyline']} ({v['ML units']}u) | spread {v['Spread']} ({v['Spread units']}u)"
            for k, v in t.iterrows()]
+    out.append("Bet approaches (full season, 1u per pick):")
+    for name, v in approach_table(tw).iterrows():
+        out.append(f"  {name:<33} {v['Record']:>7} ({v['Units']}u, ROI {v['ROI']})")
+    out += line_move_lines(line_moves(df))
     missing = int(tw["ats"].isna().sum())
     if missing:
         import cbb_matchups
@@ -454,6 +564,16 @@ def render_two_way(df):
                   "closing spread." if old else "")
                + (f" {int((~graded_ats).sum())} without a posted spread are left out of the spread record."
                   if (~graded_ats).any() else ""))
+    st.markdown("**Bet approaches: the same picks, bet four ways (full season)**")
+    st.dataframe(approach_table(tw), width="stretch")
+    st.caption("Each approach uses exactly the same picks; only how each pick is bet changes. "
+               "Every pick counts as 1 unit. Win % leaves out pushes.")
+    lm = line_moves(df)
+    lines = line_move_lines(lm)
+    if lines:
+        st.markdown("**Line movement after the pick locked**")
+        st.caption(" · ".join(lines) + ". Compared with DraftKings' closing line. If the market "
+                   "regularly moves our way after we lock, the edge is more likely real.")
 
 
 # ---- Real bets cross-check -------------------------------------------------
@@ -727,6 +847,41 @@ def render_lookahead(days, source):
         st.caption(f"Stats: {source}. Lines: DraftKings via ESPN.")
 
 
+def how_picks_are_chosen():
+    """Plain-English rules for both boards and the bet approaches, built from
+    the live settings so the text always matches what the model does."""
+    import cbb_value as cv
+    r = cv.RULES
+    fl, dl = r["fav_lane"], r["dog_lane"]
+    return f"""
+**Checklist plays** (every game that qualifies, logged as soon as it does)
+1. The model's side must be in a price lane: favourites {fl[0]} to {fl[1]}, underdogs +{dl[0]} to +{dl[1]}.
+2. The model's win chance must beat the price's implied chance by at least {r['min_value_pts']:g} points ("value").
+3. At least {r['play_at']} checks must pass. The price lane and value count as two of those checks;
+   the rest are schedule/fatigue, guards/turnovers, rebounding, free throws, shooting profile,
+   motivation, ratings lag and roster continuity.
+
+**MACHINE Top 3** (locked once a day at the first check after {TOP3_LOCK_HOUR} AM ET)
+1. Starts from every game where the model's side is in a price lane with any positive value
+   (above 0 points, not the {r['min_value_pts']:g}-point bar plays need).
+2. Ranks them by checks passed, then by value, and locks the top {TOP_N}.
+3. So a Top 3 pick doesn't have to be a checklist play: on thin days it can be a game with
+   fewer checks or very little value. On days with fewer than {TOP_N} candidates, fewer are locked.
+4. Each pick is locked at the price found then and never changes.
+
+**How each pick is bet** (the "As bet" record)
+- Favourites: 1 unit on the moneyline.
+- Underdogs: 1 unit split between the moneyline and the spread, sized so that losing but
+  covering breaks even.
+
+**Bet approaches table**: the same graded picks under four ways of betting them, full season:
+""" + "\n".join(f"- **{n}**: {h}" for n, h in APPROACHES) + """
+
+**Line movement**: the price each pick locked at compared with DraftKings' closing line. A
+pick "moved our way" when the market made our side more likely to win before tip-off.
+"""
+
+
 def render_board():
     bet = _bet_keys()
     if PAUSED:
@@ -735,6 +890,9 @@ def render_board():
     if SPLIT_SQL_MISSING["flag"]:
         st.warning("Underdog split bets aren't being saved yet, so picks are recorded as plain moneyline "
                    "bets. Run `db/split_bets.sql` in the Supabase SQL editor.")
+
+    with st.expander("ℹ️ How the Machine Model picks its bets"):
+        st.markdown(how_picks_are_chosen())
 
     st.markdown("### 🎯 MACHINE Top 3")
     st.caption(f"Every day at {TOP3_LOCK_HOUR} AM ET the MACHINE MODEL locks in its 3 best-edge "
