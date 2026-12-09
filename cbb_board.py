@@ -23,7 +23,7 @@ import auth_store
 import cbb_data as cd
 from bet_slips import fmt_odds, implied_prob_to_american
 
-RULES_VERSION = "v1"   # bump when cbb_value.RULES change in a way that matters
+RULES_VERSION = "v2"   # bump when cbb_value.RULES change in a way that matters (v2: lane + value are gates)
 TOP3_LOCK_HOUR = 10    # ET: the day's Top 3 is chosen at the first check after this
 TOP_N = 3
 TABLES = ("model_plays", "machine_top3")
@@ -857,14 +857,15 @@ def how_picks_are_chosen():
 **Checklist plays** (every game that qualifies, logged as soon as it does)
 1. The model's side must be in a price lane: favourites {fl[0]} to {fl[1]}, underdogs +{dl[0]} to +{dl[1]}.
 2. The model's win chance must beat the price's implied chance by at least {r['min_value_pts']:g} points ("value").
-3. At least {r['play_at']} checks must pass. The price lane and value count as two of those checks;
-   the rest are schedule/fatigue, guards/turnovers, rebounding, free throws, shooting profile,
-   motivation, ratings lag and roster continuity.
+3. At least {r['play_at']} of the scored checks must pass: schedule/fatigue, guards/turnovers,
+   rebounding, free throws, shooting profile, motivation and (before mid-December) ratings lag.
+   The price lane and value are requirements, not counted as checks. Picks logged before this
+   rule (rules v1) counted them, so their "checks passed" is 2 higher.
 
 **MACHINE Top 3** (locked once a day at the first check after {TOP3_LOCK_HOUR} AM ET)
 1. Starts from every game where the model's side is in a price lane with any positive value
    (above 0 points, not the {r['min_value_pts']:g}-point bar plays need).
-2. Ranks them by checks passed, then by value, and locks the top {TOP_N}.
+2. Ranks them by scored checks passed, then by value, and locks the top {TOP_N}.
 3. So a Top 3 pick doesn't have to be a checklist play: on thin days it can be a game with
    fewer checks or very little value. On days with fewer than {TOP_N} candidates, fewer are locked.
 4. Each pick is locked at the price found then and never changes.

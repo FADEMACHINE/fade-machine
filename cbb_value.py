@@ -39,7 +39,7 @@ RULES = {
     "fav_lane": (-300, -150),      # favourite lane, inclusive
     "dog_lane": (150, 300),        # underdog lane, inclusive
     "min_value_pts": 3.0,          # model win% minus book implied%, in points
-    "play_at": 4,                  # checks that must agree for a PLAY
+    "play_at": 3,                  # scored checks (not counting the two gates) needed for a PLAY
     "ratings_settle": (12, 15),    # (month, day) ratings stop leaning on priors
     "rest_edge_days": 2,           # extra rest days that count as an edge
     "ft_edge": 3.0,                # FTs made per 100 FGA better than opponent
@@ -334,6 +334,12 @@ def schedule_context(season_games, team_id, game_day):
 
 
 # ---- Checklist -------------------------------------------------------------
+# Every play must already be in a price lane with model value, so those two are
+# entry requirements ("gates"), shown on the card but not counted as checks.
+# Counting them made "4 checks" really mean 2 of the real ones.
+GATES = ("Price lane", "Model value")
+
+
 def _check(name, passed, detail):
     """passed: True / False, or None when there's no data to judge.
 
@@ -432,7 +438,9 @@ def score_side(side, g, tv_rows, tv_proj, machine_wp, ctx, tv, game_day):
     m, d = RULES["ratings_settle"]
     settled = game_day.month < 8 or (game_day.month, game_day.day) >= (m, d)
     if settled:
-        checks.append(_check("Ratings lag", True, "Past mid-December: ratings are driven by this season"))
+        # Not scored once ratings settle: an automatic pass would be a free check.
+        checks.append(_check("Ratings lag", None, "Past mid-December: ratings are driven by this season, "
+                                                  "so this isn't scored"))
     elif machine_wp is None:
         checks.append(_check("Ratings lag", False, "Before mid-December and no season-only rating to confirm"))
     else:
@@ -442,8 +450,9 @@ def score_side(side, g, tv_rows, tv_proj, machine_wp, ctx, tv, game_day):
                              f"Before mid-December: season-only MACHINE rating gives {100 * mwp:.1f}% vs book "
                              f"{100 * implied:.1f}%, {'confirming' if passed else 'not confirming'} the value"))
 
-    passed = sum(1 for c in checks if c["passed"] is True)
-    scored = sum(1 for c in checks if c["passed"] is not None)
+    real = [c for c in checks if c["name"] not in GATES]
+    passed = sum(1 for c in real if c["passed"] is True)
+    scored = sum(1 for c in real if c["passed"] is not None)
     sp_line, sp_odds = g.get(f"{side}_spread_line"), g.get(f"{side}_spread_odds")
     if sp_line is None or pd.isna(sp_line) or sp_odds is None or pd.isna(sp_odds):
         sp_line = sp_odds = None
@@ -504,7 +513,7 @@ def render_value(season_games, ratings, model):
     # Looking ahead at tomorrow's lines is an admin-only tool (Machine Model page).
     max_day = today + timedelta(days=LOOKAHEAD_DAYS) if auth_store.is_admin() else today
     day = c[0].date_input("Games on", value=today, max_value=max_day, key="cbbv_day")
-    need = c[1].slider("Checks needed to play", 3, 8, RULES["play_at"], key="cbbv_need")
+    need = c[1].slider("Checks needed to play (besides lane + value)", 1, 7, RULES["play_at"], key="cbbv_need")
     require_core = c[2].checkbox("Require price lane + model value", value=REQUIRE_CORE, key="cbbv_core",
                                  help="Your history says the edge is the price lane. Keep this on to only "
                                       "play games in a lane with real model value.")
@@ -602,8 +611,8 @@ def checklist_rows():
         ("Guards / turnovers", f"{RULES['to_edge']:g}+ point edge in expected turnover %"),
         ("Shooting profile", "Favourites: take fewer 3s than the D1 median (steadier). "
                              "Underdogs: top third in 3-point rate (upset variance)"),
-        ("Ratings lag", f"After {datetime(2000, m, d):%B %-d} passes automatically. Before that, the "
-                        "season-only MACHINE rating must also show value"),
+        ("Ratings lag", f"Before {datetime(2000, m, d):%B %-d}, the season-only MACHINE rating must also "
+                        "show value. After that it isn't scored"),
     ]
 
 
@@ -612,8 +621,9 @@ def render_checklist(need=None):
     rows = checklist_rows()
     st.markdown("| # | Check | To pass |\n|---|---|---|\n" + "\n".join(
         f"| {i} | **{name}** | {rule} |" for i, (name, rule) in enumerate(rows, 1)))
-    st.markdown(f"**A game qualifies for the MACHINE MODEL when {need}+ checks pass, including "
-                "the price lane and model value.** Neutral sites are flagged for a closer look but "
+    st.markdown(f"**A game qualifies for the MACHINE MODEL when it's in a price lane with model value "
+                f"(the first two rows, required, not counted) and {need}+ of the other checks pass.** "
+                "Neutral sites are flagged for a closer look but "
                 "not scored. Stats: CollegeBasketballData.com (Bart Torvik as backup). "
                 "Lines: DraftKings via ESPN.")
     if cbb_board.DOG_SPLIT:
