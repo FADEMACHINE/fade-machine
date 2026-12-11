@@ -18,7 +18,9 @@ import cbb_value
 
 DEFAULTS = {
     "model_paused": False,     # stop logging plays and locking the Top 3 (grading continues)
-    "play_at": 4,              # checks needed for a PLAY
+    # Scored checks needed for a PLAY, not counting the price lane and model
+    # value (required separately). New key: the old "play_at" counted those two.
+    "play_at_real": 3,
     "require_core": True,      # a PLAY must be in a price lane with model value
     "min_value_pts": 3.0,
     "fav_lane_lo": -300, "fav_lane_hi": -150,
@@ -70,7 +72,7 @@ def apply(settings=None, updated_at=None):
     if settings is None:
         settings, updated_at = load()
     r = cbb_value.RULES
-    r["play_at"] = settings["play_at"]
+    r["play_at"] = settings["play_at_real"]
     r["min_value_pts"] = settings["min_value_pts"]
     r["fav_lane"] = (settings["fav_lane_lo"], settings["fav_lane_hi"])
     r["dog_lane"] = (settings["dog_lane_lo"], settings["dog_lane_hi"])
@@ -131,7 +133,8 @@ def render_admin_settings():
 
         st.markdown("**Checklist**")
         c = st.columns(2)
-        play_at = c[0].slider("Checks needed to qualify", 3, 8, settings["play_at"])
+        play_at = c[0].slider("Checks needed to qualify (besides lane + value)", 1, 7,
+                              settings["play_at_real"])
         min_value = c[1].number_input("Minimum model value (pts)", 0.0, 20.0,
                                       float(settings["min_value_pts"]), step=0.5)
         require_core = st.checkbox("Require price lane + model value", value=settings["require_core"])
@@ -166,7 +169,7 @@ def render_admin_settings():
         saved = st.form_submit_button("Save settings", type="primary")
 
     if saved:
-        new = {"model_paused": paused, "play_at": play_at, "require_core": require_core,
+        new = {"model_paused": paused, "play_at_real": play_at, "require_core": require_core,
                "min_value_pts": min_value, "fav_lane_lo": fav_lo, "fav_lane_hi": fav_hi,
                "dog_lane_lo": dog_lo, "dog_lane_hi": dog_hi, "rest_edge_days": rest,
                "ft_edge": ft_edge, "ft_min_pct": ft_min, "reb_edge": reb, "to_edge": to,

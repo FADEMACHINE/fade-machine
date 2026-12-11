@@ -23,6 +23,8 @@ Main already has College Hoops changes - build on those rather than duplicating.
 10. Ratings lag - before mid-December, ratings still lean on preseason priors
 Flag only (not scored): neutral site, or "neutral" venue near one campus.
 Rule: play when 4-5+ checks agree; otherwise pass.
+(Since rules v2, Dec 2026: the price lane and model value are required gates, not counted,
+and a play needs 3+ of the remaining scored checks.)
 
 ## Data sources discussed
 - Bart Torvik (https://barttorvik.com/) - free efficiency + four-factor stats. Start here.
