@@ -50,6 +50,38 @@ RULES = {
     "margin_sd": cd.MARGIN_SD,     # spread of results around a projection
 }
 
+# Motivation angles beyond the ranked-win letdown.
+MOTIVATION = {
+    "road_trip_games": 3,   # this game is at least the Nth true road game in a row
+    "lookahead_days": 4,    # look this far past the game for a big next one
+}
+
+# Well-known rivalries, by ESPN location name (the `home_loc` / `away_loc`
+# columns). ESPN has no rivalry flag, so this list is hand-kept: add to it freely.
+RIVALRIES = [
+    ("Duke", "North Carolina"), ("Duke", "NC State"), ("North Carolina", "NC State"),
+    ("Kentucky", "Louisville"), ("Kentucky", "Tennessee"), ("Kentucky", "Indiana"),
+    ("Kansas", "Kansas State"), ("Kansas", "Missouri"), ("Indiana", "Purdue"),
+    ("Michigan", "Michigan State"), ("Michigan", "Ohio State"), ("Arizona", "Arizona State"),
+    ("UCLA", "USC"), ("Gonzaga", "Saint Mary's"), ("Villanova", "Georgetown"),
+    ("Syracuse", "Georgetown"), ("Cincinnati", "Xavier"), ("Alabama", "Auburn"),
+    ("Florida", "Florida State"), ("Florida", "Kentucky"), ("Oklahoma", "Oklahoma State"),
+    ("Texas", "Texas A&M"), ("Texas", "Oklahoma"), ("Iowa", "Iowa State"), ("BYU", "Utah"),
+    ("Utah", "Utah State"), ("Oregon", "Oregon State"), ("Washington", "Washington State"),
+    ("Tennessee", "Memphis"), ("Virginia", "Virginia Tech"), ("Pittsburgh", "West Virginia"),
+    ("Marquette", "Wisconsin"), ("Wisconsin", "Minnesota"), ("Illinois", "Missouri"),
+    ("Ole Miss", "Mississippi State"), ("Georgia", "Georgia Tech"), ("Clemson", "South Carolina"),
+    ("Stanford", "California"), ("Houston", "Memphis"), ("Penn", "Princeton"),
+    ("Harvard", "Yale"), ("Creighton", "Nebraska"), ("Louisville", "Cincinnati"),
+    ("Wichita State", "Kansas State"), ("Dayton", "Xavier"), ("Saint Joseph's", "Villanova"),
+]
+_RIVALS = {frozenset((_a.lower(), _b.lower())) for _a, _b in RIVALRIES}
+
+
+def is_rivalry(loc_a, loc_b):
+    return frozenset(((loc_a or "").lower(), (loc_b or "").lower())) in _RIVALS
+
+
 CONSOLATION = re.compile(r"consolation|third place|3rd place|fifth place|5th place|"
                          r"seventh place|7th place", re.I)
 
@@ -307,10 +339,30 @@ def _et_date(ts):
     return ts.tz_convert(cd.ET).date()
 
 
-def schedule_context(season_games, team_id, game_day):
-    """Rest days, back-to-back / 3-in-4, and letdown spot for one team.
-    Uses the et_date column parse_events computes once, instead of converting
-    every game's timestamp again for each team."""
+def _ranked(r):
+    return bool(r) and not pd.isna(r) and r <= 25
+
+
+def _side_of(row, team_id):
+    """('home'|'away', opponent side) for team_id in one game row."""
+    return ("home", "away") if row["home_id"] == team_id else ("away", "home")
+
+
+def upcoming_games(game_day):
+    """Games in the few days after game_day (ESPN, cached), for lookahead spots."""
+    days = [game_day + timedelta(days=i) for i in range(1, MOTIVATION["lookahead_days"] + 1)]
+    try:
+        events, _ = cd.fetch_events(days)
+        return cd.parse_events(events)
+    except Exception:
+        return None
+
+
+def schedule_context(season_games, team_id, game_day, game=None, upcoming=None):
+    """Rest days, back-to-back / 3-in-4, and motivation spots for one team:
+    a letdown after a ranked or rivalry win, a long road trip, and a big game
+    coming up next (lookahead). Uses the et_date column parse_events computes
+    once, instead of converting every game's timestamp again for each team."""
     if season_games is None or season_games.empty:
         return None
     sg = season_games
@@ -318,19 +370,62 @@ def schedule_context(season_games, team_id, game_day):
         sg = sg.assign(et_date=sg["date"].dt.tz_convert(cd.ET).dt.date)
     mine = sg[((sg["home_id"] == team_id) | (sg["away_id"] == team_id))
               & sg["completed"] & (sg["et_date"] < game_day)]
+    empty = {"rest": None, "b2b": False, "three_in_four": False, "letdown": False,
+             "rival_win": False, "road_trip": 0, "lookahead": None, "last": None}
     if mine.empty:
-        return {"rest": None, "b2b": False, "three_in_four": False, "letdown": False, "last": None}
+        return empty
     days = mine["et_date"]
     rest = (game_day - days.max()).days
     recent = int((days >= game_day - timedelta(days=3)).sum())
     last = mine.iloc[-1]
-    home = last["home_id"] == team_id
-    won = (last["home_score"] > last["away_score"]) == home
-    opp_rank = last["away_rank"] if home else last["home_rank"]
-    beat_ranked = bool(won and opp_rank and opp_rank <= 25)
-    opp_name = last["away"] if home else last["home"]
+    me, op = _side_of(last, team_id)
+    won = last[f"{me}_score"] > last[f"{op}_score"]
+    beat_ranked = bool(won and _ranked(last[f"{op}_rank"]))
+    rival_win = bool(won and is_rivalry(last.get(f"{me}_loc"), last.get(f"{op}_loc")))
+    opp_name = last[op]
+
+    # Road trip: true road games in a row, counting this game if it's one too.
+    streak = 0
+    if game is not None and not game["neutral"] and game["away_id"] == team_id:
+        streak = 1
+        for row in mine.iloc[::-1].itertuples():
+            if row.away_id == team_id and not row.neutral:
+                streak += 1
+            else:
+                break
+
+    # Lookahead: the team's next game after this one is against a ranked team or a rival.
+    ahead = None
+    if upcoming is not None and not upcoming.empty:
+        nxt = upcoming[(upcoming["home_id"] == team_id) | (upcoming["away_id"] == team_id)]
+        if not nxt.empty:
+            n = nxt.iloc[0]
+            nme, nop = _side_of(n, team_id)
+            big_rank = _ranked(n[f"{nop}_rank"])
+            big_rival = is_rivalry(n.get(f"{nme}_loc"), n.get(f"{nop}_loc"))
+            if big_rank or big_rival:
+                tag = f"#{int(n[f'{nop}_rank'])} " if big_rank else ""
+                ahead = f"{tag}{n[nop]}" + (" (rival)" if big_rival else "")
+
     return {"rest": rest, "b2b": rest == 1, "three_in_four": recent >= 2,
-            "letdown": beat_ranked, "last": f"{'beat' if won else 'lost to'} {opp_name}"}
+            "letdown": beat_ranked, "rival_win": rival_win, "road_trip": streak,
+            "lookahead": ahead, "last": f"{'beat' if won else 'lost to'} {opp_name}"}
+
+
+def motivation_flags(c):
+    """Plain-English reasons a team might come out flat in this game."""
+    flags = []
+    if c.get("letdown"):
+        flags.append("letdown after a ranked win")
+    if c.get("rival_win"):
+        flags.append("letdown after a rivalry win")
+    if c.get("road_trip", 0) >= MOTIVATION["road_trip_games"]:
+        flags.append(f"game {c['road_trip']} of a road trip")
+    if c.get("lookahead"):
+        flags.append(f"looking ahead to {c['lookahead']}")
+    if (c.get("letdown") or c.get("rival_win")) and c.get("lookahead"):
+        flags.append("sandwich spot")
+    return flags
 
 
 # ---- Checklist -------------------------------------------------------------
@@ -398,9 +493,11 @@ def score_side(side, g, tv_rows, tv_proj, machine_wp, ctx, tv, game_day):
     elif mc is None or oc is None or mc["last"] is None or oc["last"] is None:
         checks.append(_check("Motivation", None, "Not enough games played to judge"))
     else:
-        passed = oc["letdown"] and not mc["letdown"]
-        why = ("Opponent is in a letdown spot after a ranked win" if passed else
-               "Pick is in a letdown spot after a ranked win" if mc["letdown"] else "No letdown or consolation angle")
+        of, mf = motivation_flags(oc), motivation_flags(mc)
+        passed = bool(of) and not mf
+        why = (f"Opponent spot: {', '.join(of)}" if passed else
+               f"Pick has its own spot: {', '.join(mf)}" if mf else
+               "No letdown, road-trip, lookahead or consolation angle")
         checks.append(_check("Motivation", passed, f"{why}. Pick last: {mc['last']}; opponent last: {oc['last']}"))
 
     if me is None or opp is None:
@@ -465,6 +562,7 @@ def score_side(side, g, tv_rows, tv_proj, machine_wp, ctx, tv, game_day):
 def evaluate_day(day_games, season_games, tv, ratings, model):
     """One result per game that has both moneylines: the better-scoring side."""
     out = []
+    ahead_cache = {}
     for g in day_games.to_dict("records"):
         if g["home_ml"] is None or g["away_ml"] is None or pd.isna(g["home_ml"]) or pd.isna(g["away_ml"]):
             continue
@@ -475,7 +573,10 @@ def evaluate_day(day_games, season_games, tv, ratings, model):
         proj = (torvik_projection(rows["home"], rows["away"], g["neutral"], tv)
                 if rows["home"] is not None and rows["away"] is not None else None)
         mp = cd.project(g, ratings, model) if ratings is not None and not ratings.empty else None
-        ctx = {s: schedule_context(season_games, g[f"{s}_id"], game_day) for s in ("home", "away")}
+        if game_day not in ahead_cache:
+            ahead_cache[game_day] = upcoming_games(game_day)
+        ctx = {s: schedule_context(season_games, g[f"{s}_id"], game_day, g, ahead_cache[game_day])
+               for s in ("home", "away")}
         sides = [score_side(s, g, rows, proj, mp["home_wp"] if mp else None, ctx, tv, game_day)
                  for s in ("home", "away")]
         best = max(sides, key=lambda r: (r["passed"], r["value"] if r["value"] is not None else -99))
@@ -605,7 +706,10 @@ def checklist_rows():
         ("Roster continuity", "Returning minutes. Not scored yet: no free data source"),
         ("Schedule / fatigue", f"Opponent on a back-to-back or 3rd game in 4 days while we're not, or "
                                f"{RULES['rest_edge_days']}+ more days of rest"),
-        ("Motivation", "Opponent in a letdown spot after beating a ranked team. Consolation games never pass"),
+        ("Motivation", "Opponent in a flat spot while we're not: just beat a ranked team or a rival, "
+                       f"on game {MOTIVATION['road_trip_games']}+ of a road trip, or has a ranked/rivalry "
+                       f"game in the next {MOTIVATION['lookahead_days']} days (lookahead; with a big win "
+                       "behind them too, a sandwich spot). Consolation games never pass"),
         ("Free throws", f"{RULES['ft_edge']:g}+ more free throws made per 100 shots, shooting {RULES['ft_min_pct']:g}%+ at the line"),
         ("Rebounding", f"{RULES['reb_edge']:g}+ point edge in expected offensive rebound %"),
         ("Guards / turnovers", f"{RULES['to_edge']:g}+ point edge in expected turnover %"),
