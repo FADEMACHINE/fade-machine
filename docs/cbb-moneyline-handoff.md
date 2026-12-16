@@ -25,6 +25,11 @@ Flag only (not scored): neutral site, or "neutral" venue near one campus.
 Rule: play when 4-5+ checks agree; otherwise pass.
 (Since rules v2, Dec 2026: the price lane and model value are required gates, not counted,
 and a play needs 3+ of the remaining scored checks.)
+(Since rules v3, Dec 16 2026: checks are weighted. Rebounding, turnovers, free throws and
+schedule/fatigue are worth 2 points each, shooting profile 1 point for favourites only (not
+counted for underdogs: 3-heavy dogs covered less in the backtest), motivation 0 (shown only).
+A play needs 4+ points; the Top 3 ranks by points, then value. Weights and the points bar are
+in Master Settings.)
 
 ## Data sources discussed
 - Bart Torvik (https://barttorvik.com/) - free efficiency + four-factor stats. Start here.

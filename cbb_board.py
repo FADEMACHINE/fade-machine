@@ -23,7 +23,8 @@ import auth_store
 import cbb_data as cd
 from bet_slips import fmt_odds, implied_prob_to_american
 
-RULES_VERSION = "v2"   # bump when cbb_value.RULES change in a way that matters (v2: lane + value are gates)
+RULES_BASE = "v3"      # bump when cbb_value.RULES change in a way that matters (v2: lane + value are gates; v3: weighted check points)
+RULES_VERSION = RULES_BASE
 TOP3_LOCK_HOUR = 10    # ET: the day's Top 3 is chosen at the first check after this
 TOP_N = 3
 TABLES = ("model_plays", "machine_top3")
@@ -153,10 +154,10 @@ def log_plays(plays, throttle=True):
 # ---- Machine Top 3 ---------------------------------------------------------
 def top3_candidates(results):
     """The day's best-edge games: the model's side must be in a price lane with
-    positive model value. Ranked by checks passed, then value (pts)."""
+    positive model value. Ranked by check points, then value (pts)."""
     pool = [r for r in results
             if r["pick"]["in_lane"] and r["pick"]["value"] is not None and r["pick"]["value"] > 0]
-    return sorted(pool, key=lambda r: (-r["pick"]["passed"], -r["pick"]["value"]))[:TOP_N]
+    return sorted(pool, key=lambda r: (-r["pick"]["points"], -r["pick"]["value"]))[:TOP_N]
 
 
 def has_top3(day):
@@ -699,8 +700,7 @@ def reason_sentence(r):
             phrases.append(CHECK_PHRASES[name])
     backed = f", backed by {_join(phrases)}" if phrases else ""
     if r.get("model_wp") is None or pd.isna(r.get("model_wp")):
-        return (f"{team} at {fmt_odds(ml)} passed {r['checks_passed']} of {r['checks_scored']} "
-                f"checks{backed}.")
+        return f"{team} at {fmt_odds(ml)} scored {checks_text(r)}{backed}."
     wp = float(r["model_wp"]) * 100
     fair = f" (fair {fmt_odds(int(r['fair_ml']))})" if r.get("fair_ml") is not None and not pd.isna(r.get("fair_ml")) else ""
     value = r.get("value_pts")
@@ -782,6 +782,17 @@ def _card_label(r, bet, with_rank):
     return f"{icon} {rank}{r['game_date']:%b %-d} · {r['team']} {fmt_odds(ml)} · {money}{you}"
 
 
+def checks_text(r):
+    """'6/10 pts' for picks scored with weighted checks (v3+), else the old
+    'passed/scored checks' count."""
+    checks = _checks(r)
+    if checks and all("weight" in c for c in checks):
+        counted = [c for c in checks if c.get("weight", 0) > 0 and c.get("passed") is not None]
+        pts = sum(c["weight"] for c in counted if c.get("passed") is True)
+        return f"{pts}/{sum(c['weight'] for c in counted)} pts"
+    return f"{r['checks_passed']}/{r['checks_scored']} checks"
+
+
 def render_pick_cards(df, bet, with_rank=False, limit=None):
     """One dropdown per pick: the 1-unit stake, why the model picked it and,
     once final, a one-sentence recap."""
@@ -794,7 +805,7 @@ def render_pick_cards(df, bet, with_rank=False, limit=None):
                 st.markdown(f"**Recap:** {recap}")
             matchup = f"{r['away']} {'vs' if r.get('neutral') else '@'} {r['home']}"
             tip = r["tip_time"].tz_convert(cd.ET).strftime("%-I:%M %p ET") if pd.notna(r.get("tip_time")) else ""
-            st.caption(f"{matchup} · {tip} · {r['checks_passed']}/{r['checks_scored']} checks")
+            st.caption(f"{matchup} · {tip} · {checks_text(r)}")
             st.markdown(f"**The bet:** {bet_line(r)}")
             checks = _checks(r)
             if checks:
@@ -853,21 +864,27 @@ def how_picks_are_chosen():
     import cbb_value as cv
     r = cv.RULES
     fl, dl = r["fav_lane"], r["dog_lane"]
+    order = ("Rebounding", "Guards / turnovers", "Free throws", "Schedule / fatigue",
+             "Shooting profile", "Motivation", "Ratings lag")
+    note = {"Shooting profile": " (favourites only)", "Ratings lag": " (before mid-December only)"}
+    weights = "\n".join(f"   - {n}{note.get(n, '')}: "
+                        + ("not counted" if cv.weight(n) == 0 else f"{cv.weight(n)} pt{'s' if cv.weight(n) != 1 else ''}")
+                        for n in order)
     return f"""
 **Checklist plays** (every game that qualifies, logged as soon as it does)
 1. The model's side must be in a price lane: favourites {fl[0]} to {fl[1]}, underdogs +{dl[0]} to +{dl[1]}.
 2. The model's win chance must beat the price's implied chance by at least {r['min_value_pts']:g} points ("value").
-3. At least {r['play_at']} of the scored checks must pass: schedule/fatigue, guards/turnovers,
-   rebounding, free throws, shooting profile, motivation and (before mid-December) ratings lag.
-   The price lane and value are requirements, not counted as checks. Picks logged before this
-   rule (rules v1) counted them, so their "checks passed" is 2 higher.
+3. Its passed checks must add up to at least {r['play_at']} points. Points per check:
+{weights}
+   The price lane and value are requirements, not points. Picks logged under rules v1 counted
+   them as checks (so their "checks passed" is 2 higher); v1 and v2 picks counted every check as 1.
 
 **MACHINE Top 3** (locked once a day at the first check after {TOP3_LOCK_HOUR} AM ET)
 1. Starts from every game where the model's side is in a price lane with any positive value
    (above 0 points, not the {r['min_value_pts']:g}-point bar plays need).
-2. Ranks them by scored checks passed, then by value, and locks the top {TOP_N}.
+2. Ranks them by check points, then by value, and locks the top {TOP_N}.
 3. So a Top 3 pick doesn't have to be a checklist play: on thin days it can be a game with
-   fewer checks or very little value. On days with fewer than {TOP_N} candidates, fewer are locked.
+   fewer points or very little value. On days with fewer than {TOP_N} candidates, fewer are locked.
 4. Each pick is locked at the price found then and never changes.
 
 **How each pick is bet** (the "As bet" record)
@@ -897,7 +914,7 @@ def render_board():
 
     st.markdown("### 🎯 MACHINE Top 3")
     st.caption(f"Every day at {TOP3_LOCK_HOUR} AM ET the MACHINE MODEL locks in its 3 best-edge "
-               "games (in a price lane with model value, ranked by checks passed, then value). "
+               "games (in a price lane with model value, ranked by check points, then value). "
                "Every pick is a 1-unit bet at the locked price and never changes. "
                "Tap a pick for why the model chose it and, once it's final, a recap.")
     top = _load_or_explain("machine_top3", "db/machine_top3.sql")

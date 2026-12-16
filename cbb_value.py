@@ -39,7 +39,14 @@ RULES = {
     "fav_lane": (-300, -150),      # favourite lane, inclusive
     "dog_lane": (150, 300),        # underdog lane, inclusive
     "min_value_pts": 3.0,          # model win% minus book implied%, in points
-    "play_at": 3,                  # scored checks (not counting the two gates) needed for a PLAY
+    "play_at": 4,                  # check points (not counting the two gates) needed for a PLAY
+    # Points each passed check is worth. Rebounds, turnovers, free throws and
+    # schedule/fatigue are the owner's emphasis (2 each). Shooting profile only
+    # counts for favourites: for underdogs it ran backwards in the backtest.
+    # Motivation passed 2 times in 121 plays, so it's shown but not counted.
+    "weights": {"Rebounding": 2, "Guards / turnovers": 2, "Free throws": 2,
+                "Schedule / fatigue": 2, "Shooting profile": 1, "Motivation": 0,
+                "Ratings lag": 1, "Roster continuity": 1},
     "ratings_settle": (12, 15),    # (month, day) ratings stop leaning on priors
     "rest_edge_days": 2,           # extra rest days that count as an edge
     "ft_edge": 3.0,                # FTs made per 100 FGA better than opponent
@@ -340,13 +347,18 @@ def schedule_context(season_games, team_id, game_day):
 GATES = ("Price lane", "Model value")
 
 
+def weight(name):
+    return RULES["weights"].get(name, 1)
+
+
 def _check(name, passed, detail):
     """passed: True / False, or None when there's no data to judge.
 
     Coerced to a plain bool: comparisons on pandas/numpy stats give numpy
     booleans, which fail `is True` / `is False`, so the four-factor checks
     were silently never counted (and showed as "no data")."""
-    return {"name": name, "passed": None if passed is None else bool(passed), "detail": detail}
+    return {"name": name, "passed": None if passed is None else bool(passed), "detail": detail,
+            "weight": 0 if name in GATES else weight(name)}
 
 
 def score_side(side, g, tv_rows, tv_proj, machine_wp, ctx, tv, game_day):
@@ -429,9 +441,10 @@ def score_side(side, g, tv_rows, tv_proj, machine_wp, ctx, tv, game_day):
             why = f"Favourite takes {me['three_rate']:.1f}% of shots from 3 (D1 median {median:.1f}%): " + (
                 "steadier inside scoring" if passed else "relies on the 3, more variance")
         else:
-            passed = me["three_rate"] >= upper
-            why = f"Underdog takes {me['three_rate']:.1f}% of shots from 3 (top third starts at {upper:.1f}%): " + (
-                "enough variance to pull the upset" if passed else "not enough 3PT variance")
+            # Not counted for underdogs: 3-heavy dogs covered less often in the backtest.
+            passed = None
+            why = (f"Underdog takes {me['three_rate']:.1f}% of shots from 3. "
+                   "Only counted for favourites, so not scored here")
         checks.append(_check("Shooting profile", passed, why))
 
     # 10. Ratings lag: efficiency ratings are noisy / prior-driven until mid-December
@@ -450,14 +463,18 @@ def score_side(side, g, tv_rows, tv_proj, machine_wp, ctx, tv, game_day):
                              f"Before mid-December: season-only MACHINE rating gives {100 * mwp:.1f}% vs book "
                              f"{100 * implied:.1f}%, {'confirming' if passed else 'not confirming'} the value"))
 
-    real = [c for c in checks if c["name"] not in GATES]
+    # Counted checks: not a gate, has data, and worth points (weight 0 = shown only).
+    real = [c for c in checks if c["name"] not in GATES and c["weight"] > 0]
     passed = sum(1 for c in real if c["passed"] is True)
     scored = sum(1 for c in real if c["passed"] is not None)
+    points = sum(c["weight"] for c in real if c["passed"] is True)
+    max_points = sum(c["weight"] for c in real if c["passed"] is not None)
     sp_line, sp_odds = g.get(f"{side}_spread_line"), g.get(f"{side}_spread_odds")
     if sp_line is None or pd.isna(sp_line) or sp_odds is None or pd.isna(sp_odds):
         sp_line = sp_odds = None
     return {"side": side, "ml": ml, "wp": wp, "value": value, "checks": checks,
-            "passed": passed, "scored": scored, "in_lane": in_lane,
+            "passed": passed, "scored": scored, "points": points, "max_points": max_points,
+            "in_lane": in_lane,
             "spread": None if sp_line is None else float(sp_line),
             "spread_odds": None if sp_odds is None else int(sp_odds)}
 
@@ -478,7 +495,7 @@ def evaluate_day(day_games, season_games, tv, ratings, model):
         ctx = {s: schedule_context(season_games, g[f"{s}_id"], game_day) for s in ("home", "away")}
         sides = [score_side(s, g, rows, proj, mp["home_wp"] if mp else None, ctx, tv, game_day)
                  for s in ("home", "away")]
-        best = max(sides, key=lambda r: (r["passed"], r["value"] if r["value"] is not None else -99))
+        best = max(sides, key=lambda r: (r["points"], r["value"] if r["value"] is not None else -99))
         out.append({"game": g, "pick": best, "proj": proj, "matched": all(v is not None for v in rows.values())})
     return out
 
@@ -495,7 +512,11 @@ def _bet_text(p):
 def is_play(pick, require_core, need=None):
     need = RULES["play_at"] if need is None else need
     core_ok = pick["in_lane"] and pick["value"] is not None and pick["value"] >= RULES["min_value_pts"]
-    return pick["passed"] >= need and (core_ok or not require_core)
+    return pick["points"] >= need and (core_ok or not require_core)
+
+
+def points_text(p):
+    return f"{p['points']}/{p['max_points']} pts"
 
 
 # ---- View ------------------------------------------------------------------
@@ -513,7 +534,7 @@ def render_value(season_games, ratings, model):
     # Looking ahead at tomorrow's lines is an admin-only tool (Machine Model page).
     max_day = today + timedelta(days=LOOKAHEAD_DAYS) if auth_store.is_admin() else today
     day = c[0].date_input("Games on", value=today, max_value=max_day, key="cbbv_day")
-    need = c[1].slider("Checks needed to play (besides lane + value)", 1, 7, RULES["play_at"], key="cbbv_need")
+    need = c[1].slider("Check points needed to play (besides lane + value)", 1, 12, RULES["play_at"], key="cbbv_need")
     require_core = c[2].checkbox("Require price lane + model value", value=REQUIRE_CORE, key="cbbv_core",
                                  help="Your history says the edge is the price lane. Keep this on to only "
                                       "play games in a lane with real model value.")
@@ -556,7 +577,7 @@ def render_value(season_games, ratings, model):
             "Model win %": None if p["wp"] is None else round(100 * p["wp"], 1),
             "Fair": "" if p["wp"] is None else fmt_odds(implied_prob_to_american(p["wp"])),
             "Value (pts)": None if p["value"] is None else round(p["value"], 1),
-            "Checks": f"{p['passed']}/{p['scored']}",
+            "Points": points_text(p),
             "Bet": _bet_text(p),
             "Flags": "Neutral site" if g["neutral"] else "",
         })
@@ -577,7 +598,7 @@ def render_value(season_games, ratings, model):
         if only and not is_play(p, require_core, need):
             continue
         label = (f"{'✅' if is_play(p, require_core, need) else '·'} {g[p['side']]} {fmt_odds(p['ml'])} "
-                 f"— {p['passed']}/{p['scored']} checks")
+                 f"— {points_text(p)}")
         with st.expander(label):
             if g["neutral"]:
                 st.caption("⚠️ Neutral site. Check it isn't near one team's campus.")
@@ -585,12 +606,19 @@ def render_value(season_games, ratings, model):
                 st.caption("One team isn't in the D1 stats list, so stat checks are skipped.")
             for ch in p["checks"]:
                 icon = "✅" if ch["passed"] is True else "❌" if ch["passed"] is False else "➖"
-                st.markdown(f"{icon} **{ch['name']}**: {ch['detail']}")
+                st.markdown(f"{icon} **{ch['name']}**{_weight_tag(ch)}: {ch['detail']}")
             if show_ctx and is_play(p, require_core, need):
                 cbb_matchups.render(g, p["side"], season_games, p.get("spread"), int(p["ml"]))
 
     with st.expander("The MACHINE MODEL checklist"):
         render_checklist(need)
+
+
+def _weight_tag(ch):
+    w = ch.get("weight")
+    if ch["name"] in GATES or w is None:
+        return ""
+    return " (not counted)" if w == 0 else f" ({w} pt{'s' if w != 1 else ''})"
 
 
 def checklist_rows():
@@ -609,8 +637,8 @@ def checklist_rows():
         ("Free throws", f"{RULES['ft_edge']:g}+ more free throws made per 100 shots, shooting {RULES['ft_min_pct']:g}%+ at the line"),
         ("Rebounding", f"{RULES['reb_edge']:g}+ point edge in expected offensive rebound %"),
         ("Guards / turnovers", f"{RULES['to_edge']:g}+ point edge in expected turnover %"),
-        ("Shooting profile", "Favourites: take fewer 3s than the D1 median (steadier). "
-                             "Underdogs: top third in 3-point rate (upset variance)"),
+        ("Shooting profile", "Favourites only: take fewer 3s than the D1 median (steadier inside scoring). "
+                             "Not counted for underdogs"),
         ("Ratings lag", f"Before {datetime(2000, m, d):%B %-d}, the season-only MACHINE rating must also "
                         "show value. After that it isn't scored"),
     ]
@@ -619,10 +647,11 @@ def checklist_rows():
 def render_checklist(need=None):
     need = RULES["play_at"] if need is None else need
     rows = checklist_rows()
-    st.markdown("| # | Check | To pass |\n|---|---|---|\n" + "\n".join(
-        f"| {i} | **{name}** | {rule} |" for i, (name, rule) in enumerate(rows, 1)))
+    pts = lambda n: "required" if n in GATES else ("not counted" if weight(n) == 0 else str(weight(n)))
+    st.markdown("| # | Check | Points | To pass |\n|---|---|---|---|\n" + "\n".join(
+        f"| {i} | **{name}** | {pts(name)} | {rule} |" for i, (name, rule) in enumerate(rows, 1)))
     st.markdown(f"**A game qualifies for the MACHINE MODEL when it's in a price lane with model value "
-                f"(the first two rows, required, not counted) and {need}+ of the other checks pass.** "
+                f"(the first two rows, required) and its passed checks add up to {need}+ points.** "
                 "Neutral sites are flagged for a closer look but "
                 "not scored. Stats: CollegeBasketballData.com (Bart Torvik as backup). "
                 "Lines: DraftKings via ESPN.")
