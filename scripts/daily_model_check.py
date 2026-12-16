@@ -81,7 +81,7 @@ def main():
         print(f"{len(day_games)} games today, {len(results)} upcoming with moneylines, {len(plays)} qualify")
         for r in plays:
             g, p = r["game"], r["pick"]
-            print(f"  PLAY {g[p['side']]} {p['ml']:+d}  value {p['value']:+.1f}  checks {p['passed']}/{p['scored']}"
+            print(f"  PLAY {g[p['side']]} {p['ml']:+d}  value {p['value']:+.1f}  {cv.points_text(p)}"
                   f"  | bet: {cv._bet_text(p)}")
         n, err = cbb_board.log_plays(plays, throttle=False)
         if err:
@@ -94,7 +94,7 @@ def main():
             print(f"Locked today's Top {picked}:")
             for i, r in enumerate(cbb_board.top3_candidates(results), 1):
                 g, p = r["game"], r["pick"]
-                print(f"  #{i} {g[p['side']]} {p['ml']:+d}  value {p['value']:+.1f}  checks {p['passed']}/{p['scored']}")
+                print(f"  #{i} {g[p['side']]} {p['ml']:+d}  value {p['value']:+.1f}  {cv.points_text(p)}")
         elif not cbb_board.top3_due(today) and not force:
             print(f"Top 3 locks at the first check after {cbb_board.TOP3_LOCK_HOUR}:00 ET.")
 
