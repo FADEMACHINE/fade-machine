@@ -652,7 +652,7 @@ def _load_or_explain(table, sql_file):
 # the checks saved when the pick was made, so nothing is invented later.
 CHECK_PHRASES = {
     "Schedule / fatigue": "a rest edge",
-    "Motivation": "an opponent letdown spot",
+    "Motivation": "an opponent letdown, road-trip or lookahead spot",
     "Free throws": "a free-throw edge",
     "Rebounding": "a rebounding edge",
     "Guards / turnovers": "a turnover edge",
