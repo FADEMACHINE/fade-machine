@@ -24,7 +24,8 @@ DEFAULTS = {
     # Points each passed check is worth (0 = shown but not counted).
     "w_reb": 2, "w_to": 2, "w_ft": 2, "w_rest": 2, "w_shoot_fav": 1, "w_motivation": 0,
     "require_core": True,      # a PLAY must be in a price lane with model value
-    "min_value_pts": 3.0,
+    "min_value_pts": 2.0,
+    "model_weight": 0.3,       # share of the ratings in the MACHINE win %; the rest is the no-vig market price
     "fav_lane_lo": -300, "fav_lane_hi": -150,
     "dog_lane_lo": 150, "dog_lane_hi": 300,
     "rest_edge_days": 2,
@@ -82,6 +83,7 @@ def apply(settings=None, updated_at=None):
     r["play_at"] = settings["play_at_points"]
     r["weights"] = {**r["weights"], **{name: settings[key] for key, name in WEIGHT_KEYS}}
     r["min_value_pts"] = settings["min_value_pts"]
+    r["model_weight"] = min(1.0, max(0.0, settings["model_weight"]))
     r["fav_lane"] = (settings["fav_lane_lo"], settings["fav_lane_hi"])
     r["dog_lane"] = (settings["dog_lane_lo"], settings["dog_lane_hi"])
     r["rest_edge_days"] = settings["rest_edge_days"]
@@ -146,6 +148,11 @@ def render_admin_settings():
                               settings["play_at_points"])
         min_value = c[1].number_input("Minimum model value (pts)", 0.0, 20.0,
                                       float(settings["min_value_pts"]), step=0.5)
+        model_weight = st.slider("Ratings weight in the MACHINE win %", 0.0, 1.0,
+                                 float(settings["model_weight"]), step=0.05,
+                                 help="The rest comes from the book's price with the vig removed. "
+                                      "1.0 = ratings only (the old way). The Dec 2026 review found the "
+                                      "ratings ~12 points too confident on their own.")
         require_core = st.checkbox("Require price lane + model value", value=settings["require_core"])
         c = st.columns(4)
         fav_lo = c[0].number_input("Fav lane from", -2000, -101, int(settings["fav_lane_lo"]), step=5)
@@ -186,7 +193,7 @@ def render_admin_settings():
 
     if saved:
         new = {"model_paused": paused, "play_at_points": play_at, "require_core": require_core, **weights,
-               "min_value_pts": min_value, "fav_lane_lo": fav_lo, "fav_lane_hi": fav_hi,
+               "min_value_pts": min_value, "model_weight": model_weight, "fav_lane_lo": fav_lo, "fav_lane_hi": fav_hi,
                "dog_lane_lo": dog_lo, "dog_lane_hi": dog_hi, "rest_edge_days": rest,
                "ft_edge": ft_edge, "ft_min_pct": ft_min, "reb_edge": reb, "to_edge": to,
                "top3_lock_hour": lock, "top_n": top_n, "lookahead_days": look, "dog_split": dog_split}
