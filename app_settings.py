@@ -18,9 +18,11 @@ import cbb_value
 
 DEFAULTS = {
     "model_paused": False,     # stop logging plays and locking the Top 3 (grading continues)
-    # Scored checks needed for a PLAY, not counting the price lane and model
-    # value (required separately). New key: the old "play_at" counted those two.
-    "play_at_real": 3,
+    # Check points needed for a PLAY, not counting the price lane and model
+    # value (required separately). New key: "play_at_real" counted checks, not points.
+    "play_at_points": 4,
+    # Points each passed check is worth (0 = shown but not counted).
+    "w_reb": 2, "w_to": 2, "w_ft": 2, "w_rest": 2, "w_shoot_fav": 1, "w_motivation": 0,
     "require_core": True,      # a PLAY must be in a price lane with model value
     "min_value_pts": 3.0,
     "fav_lane_lo": -300, "fav_lane_hi": -150,
@@ -33,6 +35,11 @@ DEFAULTS = {
     "lookahead_days": 1,       # admin lookahead
     "dog_split": True,         # underdogs: break-even split between moneyline and spread
 }
+
+
+WEIGHT_KEYS = (("w_reb", "Rebounding"), ("w_to", "Guards / turnovers"), ("w_ft", "Free throws"),
+               ("w_rest", "Schedule / fatigue"), ("w_shoot_fav", "Shooting profile"),
+               ("w_motivation", "Motivation"))
 
 
 def _clean(raw):
@@ -72,7 +79,8 @@ def apply(settings=None, updated_at=None):
     if settings is None:
         settings, updated_at = load()
     r = cbb_value.RULES
-    r["play_at"] = settings["play_at_real"]
+    r["play_at"] = settings["play_at_points"]
+    r["weights"] = {**r["weights"], **{name: settings[key] for key, name in WEIGHT_KEYS}}
     r["min_value_pts"] = settings["min_value_pts"]
     r["fav_lane"] = (settings["fav_lane_lo"], settings["fav_lane_hi"])
     r["dog_lane"] = (settings["dog_lane_lo"], settings["dog_lane_hi"])
@@ -87,7 +95,8 @@ def apply(settings=None, updated_at=None):
     cbb_board.TOP_N = max(1, min(3, settings["top_n"]))
     cbb_board.PAUSED = settings["model_paused"]
     cbb_board.DOG_SPLIT = settings["dog_split"]
-    cbb_board.RULES_VERSION = "v1" if not updated_at else f"v1-{str(updated_at)[:16]}"
+    base = cbb_board.RULES_BASE
+    cbb_board.RULES_VERSION = base if not updated_at else f"{base}-{str(updated_at)[:16]}"
     return settings
 
 
@@ -133,8 +142,8 @@ def render_admin_settings():
 
         st.markdown("**Checklist**")
         c = st.columns(2)
-        play_at = c[0].slider("Checks needed to qualify (besides lane + value)", 1, 7,
-                              settings["play_at_real"])
+        play_at = c[0].slider("Check points needed to qualify (besides lane + value)", 1, 12,
+                              settings["play_at_points"])
         min_value = c[1].number_input("Minimum model value (pts)", 0.0, 20.0,
                                       float(settings["min_value_pts"]), step=0.5)
         require_core = st.checkbox("Require price lane + model value", value=settings["require_core"])
@@ -149,6 +158,13 @@ def render_admin_settings():
         ft_min = c[2].number_input("Min FT %", 50.0, 90.0, float(settings["ft_min_pct"]), step=1.0)
         reb = c[3].number_input("Rebound edge", 0.0, 20.0, float(settings["reb_edge"]), step=0.5)
         to = c[4].number_input("Turnover edge", 0.0, 20.0, float(settings["to_edge"]), step=0.5)
+
+        st.markdown("**Points per passed check** (0 = shown but not counted)")
+        c = st.columns(len(WEIGHT_KEYS))
+        labels = {"Guards / turnovers": "Turnovers", "Schedule / fatigue": "Schedule/fatigue",
+                  "Shooting profile": "Shooting (favs)"}
+        weights = {key: c[i].number_input(labels.get(name, name), 0, 3, int(settings[key]), key=f"ms_{key}")
+                   for i, (key, name) in enumerate(WEIGHT_KEYS)}
 
         st.markdown("**How underdogs are bet**")
         dog_split = st.toggle("Split underdogs between moneyline and spread (break-even if they lose but cover)",
@@ -169,7 +185,7 @@ def render_admin_settings():
         saved = st.form_submit_button("Save settings", type="primary")
 
     if saved:
-        new = {"model_paused": paused, "play_at_real": play_at, "require_core": require_core,
+        new = {"model_paused": paused, "play_at_points": play_at, "require_core": require_core, **weights,
                "min_value_pts": min_value, "fav_lane_lo": fav_lo, "fav_lane_hi": fav_hi,
                "dog_lane_lo": dog_lo, "dog_lane_hi": dog_hi, "rest_edge_days": rest,
                "ft_edge": ft_edge, "ft_min_pct": ft_min, "reb_edge": reb, "to_edge": to,
