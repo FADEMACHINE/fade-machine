@@ -808,13 +808,14 @@ def render_checklist(need=None):
                 "not scored. Stats: CollegeBasketballData.com (Bart Torvik as backup). "
                 "Lines: DraftKings via ESPN.")
     kind = cbb_board.DOG_BET
-    if kind == "split":
+    if kind == "mix":
+        sp = round(100 * cbb_board.DOG_SPREAD_SHARE)
         st.markdown(
-            "**How each pick is bet (1 unit), the combo:** underdogs bet the spread and put what it would win "
-            "on the moneyline, so **losing outright but covering breaks even**: spread stake = 1 ÷ (1 + b) and "
-            "moneyline stake = b ÷ (1 + b), where *b* is what the spread pays per unit (0.909 at −110). An "
-            "outright win pays on both; failing to cover loses the unit. Favourites (if turned on) go all on "
-            "the moneyline.")
+            f"**How each pick is bet (1 unit), the #1 model ({cbb_board.mix_name()}):** underdogs put "
+            f"{sp}% of the unit on the spread and {100 - sp}% on the moneyline. An outright win pays on "
+            "both; **losing outright but covering still makes money** (about +0.43u on a +200 dog at −110); "
+            "failing to cover loses the unit. Favourites (if turned on) go all on the moneyline. The page "
+            "also tracks every pick as spread only and moneyline only.")
     elif kind == "spread":
         st.markdown("**How each pick is bet:** underdogs 1 unit on the spread (favourites, if turned on, "
                     "1 unit on the moneyline).")

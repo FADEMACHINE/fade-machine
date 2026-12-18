@@ -81,6 +81,16 @@ CSS = """
 .mm-line{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid #1f1f1f}
 .mm-line .mm-name{flex:1;font-size:.92rem;font-weight:600;color:#f5f5f5}
 .mm-line .mm-mono{font-size:.85rem;color:#b3b3b3}
+.mm-models{display:flex;flex-direction:column;gap:8px;margin-bottom:6px}
+.mm-model{background:#141414;border:1px solid #242424;border-radius:14px;padding:12px 14px;display:flex;
+  flex-direction:column;gap:8px}
+.mm-model.top{border-color:#e10600;background:linear-gradient(180deg,#1a0605,#120404)}
+.mm-model .mm-mname{font-size:1rem;font-weight:700;color:#f5f5f5}
+.mm-model .mm-mhow{font-size:.78rem;color:#a3a3a3}
+.mm-mstats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.mm-mstats div{display:flex;flex-direction:column;gap:1px}
+.mm-mstats b{font-size:.98rem;color:#f5f5f5}
+.mm-mstats span{font-size:.66rem;font-weight:600;letter-spacing:.06em;color:#8a8a8a;text-transform:uppercase}
 </style>
 """
 
@@ -107,11 +117,11 @@ def _chip(u):
     return f"<span class='mm-chip {k}'>{t}</span>"
 
 
-def hero(title, record, units, roi, note, form):
+def hero(title, record, units, roi, note, form, span="full season"):
     """The headline card: the owner's chosen strategy record and recent form."""
     chips = "".join(_chip(u) for u in form)
     return (f"<div class='mm-hero'><div class='mm-hero-top'><span class='mm-label'>{_e(title)}</span>"
-            f"<span class='mm-sub'>full season</span></div>"
+            f"<span class='mm-sub'>{_e(span)}</span></div>"
             f"<div class='mm-big'><span class='mm-rec mm-mono'>{_e(record)}</span>"
             f"<span class='mm-units'>{units_html(units)}</span></div>"
             f"<span class='mm-sub'>{_e(note)} · ROI {roi:+.1f}%</span>"
@@ -236,6 +246,24 @@ def checks_list(checks):
                    f"<span class='mm-mono' style='font-size:.75rem;color:{col}'>{pts}</span></div>"
                    f"<div>{_e(c.get('detail', ''))}</div></div></div>")
     return "".join(out)
+
+
+def model_table(rows):
+    """The bet models ranked side by side. Each row: dict(rank, name, how, top,
+    stats=[(label, value, units-or-None)]). The #1 row (top=True) is outlined in red."""
+    out = []
+    for r in rows:
+        tag = (f"<span class='mm-tag play'>#{r['rank']} MODEL</span>" if r.get("top")
+               else f"<span class='mm-tag'>#{r['rank']}</span>")
+        cells = "".join(
+            f"<div><span>{_e(lab)}</span>"
+            + (f"<b class='mm-mono'>{units_html(u)}</b>" if u is not None else f"<b class='mm-mono'>{_e(val)}</b>")
+            + "</div>" for lab, val, u in r["stats"])
+        out.append(f"<div class='mm-model{' top' if r.get('top') else ''}'>"
+                   f"<div class='mm-row'><span class='mm-mname'>{_e(r['name'])}</span>{tag}</div>"
+                   f"<span class='mm-mhow'>{_e(r['how'])}</span>"
+                   f"<div class='mm-mstats'>{cells}</div></div>")
+    return f"<div class='mm-models'>{''.join(out)}</div>"
 
 
 def approach_bars(rows):

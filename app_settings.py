@@ -36,7 +36,8 @@ DEFAULTS = {
     "top3_lock_hour": 10,      # ET
     "top_n": 3,                # picks per day (the table allows up to 3)
     "lookahead_days": 1,       # admin lookahead
-    "dog_bet": "split",        # underdogs: "split" (combo), "moneyline" or "spread" (cbb_board.BET_TYPES)
+    "dog_bet": "mix",          # underdogs: "mix" (#1 model), "spread" or "moneyline" (cbb_board.BET_TYPES)
+    "dog_spread_share": 0.75,  # the mix: share of each underdog unit on the spread, the rest on the moneyline
 }
 
 
@@ -104,6 +105,7 @@ def apply(settings=None, updated_at=None):
     cbb_board.TOP_N = max(1, min(3, settings["top_n"]))
     cbb_board.PAUSED = settings["model_paused"]
     cbb_board.DOG_BET = settings["dog_bet"]
+    cbb_board.DOG_SPREAD_SHARE = min(1.0, max(0.0, settings["dog_spread_share"]))
     base = cbb_board.RULES_BASE
     cbb_board.RULES_VERSION = base if not updated_at else f"{base}-{str(updated_at)[:16]}"
     return settings
@@ -187,10 +189,15 @@ def render_admin_settings():
 
         st.markdown("**How underdogs are bet**")
         kinds = list(cbb_board.BET_TYPES)
-        dog_bet = st.radio("Bet type", kinds, index=kinds.index(settings["dog_bet"]),
+        dog_bet = st.radio("Bet type (the #1 model)", kinds, index=kinds.index(settings["dog_bet"]),
                            format_func=cbb_board.BET_TYPES.get, horizontal=True,
-                           help="Combo: bet the spread and put what it would win on the moneyline, so "
-                                "losing but covering breaks even. Applies to picks made after you save.")
+                           help="Mix: part of each unit on the spread, the rest on the moneyline. All three "
+                                "are tracked on the page either way; this picks how new picks are bet and "
+                                "which one is shown as the #1 model. Applies to picks made after you save.")
+        share = st.slider("Mix: share of the unit on the spread", 0.5, 1.0,
+                          float(settings["dog_spread_share"]), step=0.05,
+                          help="0.75 = 75% spread / 25% moneyline, the best mix in the backtest "
+                               "(docs/model-review-2-2026-12-18.md). Used only with the mix.")
 
         st.markdown("**MACHINE Top 3**")
         c = st.columns(2)
@@ -210,7 +217,8 @@ def render_admin_settings():
                "min_gap_pts": min_gap, "bet_favourites": bet_favs, "model_weight": model_weight, "fav_lane_lo": fav_lo, "fav_lane_hi": fav_hi,
                "dog_lane_lo": dog_lo, "dog_lane_hi": dog_hi, "rest_edge_days": rest,
                "ft_edge": ft_edge, "ft_min_pct": ft_min, "reb_edge": reb, "to_edge": to,
-               "top3_lock_hour": lock, "top_n": top_n, "lookahead_days": look, "dog_bet": dog_bet}
+               "top3_lock_hour": lock, "top_n": top_n, "lookahead_days": look, "dog_bet": dog_bet,
+               "dog_spread_share": share}
         if fav_lo > fav_hi or dog_lo > dog_hi:
             st.error("Each lane's 'from' must be the longer price: e.g. favourites -300 to -150, dogs +150 to +300.")
         else:

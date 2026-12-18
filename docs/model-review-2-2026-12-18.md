@@ -183,7 +183,36 @@ moneyline and 0.52u spread at −110), so a dog that loses but covers breaks eve
   But it was the weakest in December and on your own picks.
 - **The combo** lands between the other two in every sample. It's never the best,
   never the worst, and keeps drawdowns close to spread-only.
-- **Default in the app: the combo**, since it gives up a little upside for much
-  smoother results while the edge is still unproven. Switch it in Master Settings
-  (Profile → ⚙️ Master Settings → How underdogs are bet). The Machine Model page
-  tracks all three side by side for every graded pick.
+- The combo was the first default. The 75/25 mix below replaced it.
+
+## Addendum 2: the 75/25 mix, now the #1 model
+
+The combo sizes its legs from the spread price. A fixed split is simpler and did a
+little better, so the app now bets underdogs as a **mix: 75% of the unit on the
+spread, 25% on the moneyline**. A +200 dog at +5.5 (−110) pays **+1.18u** if it
+wins outright, **+0.43u** if it loses but covers, and **−1u** if it doesn't cover.
+
+Share of the unit on the spread, same 85 picks at closing prices:
+
+| Spread share | Units | ROI | Max drawdown | Longest losing run | Return per unit of swing | Not picked (50) | Nov (54) | Dec (31) | Your logged plays (47) |
+|---|---|---|---|---|---|---|---|---|---|
+| 0% (moneyline only) | +28.2 | +33.1% | 6.4u | 5 | 0.221 | +18.7% | +37.2% | +26.0% | +27.7% |
+| 50% | +24.9 | +29.3% | 3.9u | 5 | 0.268 | +24.1% | +35.7% | +18.2% | +20.7% |
+| 70% | +23.6 | +27.8% | 3.6u | 3 | 0.283 | +26.3% | +35.1% | +15.1% | +17.8% |
+| **75%** | **+23.3** | **+27.4%** | **3.5u** | **3** | **0.286** | +26.8% | +34.9% | +14.3% | +17.1% |
+| 80% | +23.0 | +27.0% | 3.5u | 3 | 0.287 | +27.4% | +34.8% | +13.5% | +16.4% |
+| 90% | +22.3 | +26.3% | 3.4u | 3 | 0.287 | +28.5% | +34.5% | +12.0% | +15.0% |
+| 100% (spread only) | +21.7 | +25.5% | 3.5u | 3 | 0.282 | +29.6% | +34.2% | +10.4% | +13.6% |
+
+- Return per unit of swing is flat from 70% to 90%, so the exact share matters
+  less than not going all one way. 75% keeps the spread's small drawdowns and
+  short losing runs while keeping some of the moneyline's upside.
+- The moneyline and spread results move together (correlation 0.63), so mixing
+  smooths results less than two unrelated bets would.
+- **In the app:** the 75/25 mix is the #1 model and is how new underdog picks are
+  bet. Spread only and moneyline only are tracked side by side on the same picks
+  for reference. The live records count Underdog Edge picks only (rules v5 on).
+  Until the first one is graded, the page shows this backtest, labelled as one.
+  Change the bet type or the share in Master Settings (How underdogs are bet).
+- Expect less live. The filter was chosen on this data. A realistic spread cover
+  rate is 55–58%, which is roughly +5% to +10% ROI, not +27%.

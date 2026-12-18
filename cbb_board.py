@@ -14,6 +14,7 @@ If the viewer is signed in and has imported Juice Reel bets (real_bets.py),
 picks they actually bet are marked.
 """
 import json
+import re
 from datetime import datetime
 
 import pandas as pd
@@ -29,11 +30,49 @@ TOP3_LOCK_HOUR = 10    # ET: the day's Top 3 is chosen at the first check after 
 TOP_N = 3
 TABLES = ("model_plays", "machine_top3")
 PAUSED = False         # Master Settings: stop logging plays / locking the Top 3
-DOG_BET = "split"      # Master Settings: how underdogs are bet, one of BET_TYPES
-# Underdog bet types. "split" (the combo): bet the spread and put what it would
-# win on the moneyline, so losing but covering breaks even.
-BET_TYPES = {"split": "Combo: spread + its winnings on the moneyline",
-             "moneyline": "Moneyline only", "spread": "Spread only"}
+DOG_BET = "mix"        # Master Settings: how underdogs are bet, one of BET_TYPES
+DOG_SPREAD_SHARE = 0.75   # Master Settings: the mix's share of each unit on the spread (rest on the moneyline)
+# The three bet models for underdogs. The mix is the #1 model: in the strategy
+# review's backtest 70-80% on the spread was near the best return per unit of
+# swing in every sample (docs/model-review-2-2026-12-18.md).
+BET_TYPES = {"mix": "Mix: spread + moneyline", "spread": "Spread only", "moneyline": "Moneyline only"}
+EDGE_SINCE = 5         # Underdog Edge started with rules v5: the live model records count picks from here
+
+# Underdog Edge backtest (docs/model-review-2-2026-12-18.md): every D1 game
+# 13 Nov - 16 Dec 2026 that would have qualified, at DraftKings closing prices.
+# Real results, always shown labelled as a backtest.
+BACKTEST = {"picks": 85, "span": "Nov 13 – Dec 16", "rows": (
+    # bet type, label, W-L (bets that made / lost money), units, ROI %, worst drop (u), longest losing run
+    ("mix", "75/25 mix", "56-29", 23.29, 27.4, 3.5, 3),
+    ("spread", "Spread only", "56-29", 21.68, 25.5, 3.5, 3),
+    ("moneyline", "Moneyline only", "38-47", 28.15, 33.1, 6.4, 5))}
+
+
+def mix_name(share=None):
+    """'75/25 mix': the spread / moneyline split of the mix model."""
+    s = DOG_SPREAD_SHARE if share is None else share
+    return f"{round(100 * s)}/{100 - round(100 * s)} mix"
+
+
+def bet_label(kind=None):
+    kind = DOG_BET if kind is None else kind
+    if kind == "mix":
+        s = round(100 * DOG_SPREAD_SHARE)
+        return f"{mix_name()}: {s}% spread, {100 - s}% moneyline"
+    return BET_TYPES.get(kind, kind)
+
+
+def rules_num(version):
+    """5 for 'v5' or 'v5-2026-12-18T10:00'; 0 if unreadable."""
+    m = re.match(r"v(\d+)", str(version or ""))
+    return int(m.group(1)) if m else 0
+
+
+def edge_picks(df):
+    """Only the picks made under Underdog Edge (rules v5 or later)."""
+    if df is None or df.empty or "rules_version" not in df:
+        return df.iloc[0:0] if df is not None else df
+    return df[df["rules_version"].map(rules_num) >= EDGE_SINCE]
 SPLIT_COLUMNS = ("spread_line", "spread_odds", "ml_stake", "spread_stake")   # db/split_bets.sql
 
 
@@ -74,13 +113,11 @@ def bet_plan(ml, spread=None, spread_odds=None, stake=1.0, mode=None):
 
     Favourites: all of it on the moneyline.
     Underdogs, by `mode` (DOG_BET unless given), when a spread is posted:
-      "moneyline": all of it on the moneyline.
+      "mix": DOG_SPREAD_SHARE of it on the spread, the rest on the moneyline.
+      At 75/25 a dog that loses but covers still makes money (0.75 x spread
+      payout - 0.25), an outright win pays both legs, no cover loses the unit.
       "spread": all of it on the spread.
-      "split" (combo): bet the spread (y) and put what it would win on the
-      moneyline (x), so losing outright but covering breaks exactly even:
-      y * b = x  and  x + y = stake,  where b is the spread payout per unit.
-      So  y = stake / (1 + b)  and  x = stake * b / (1 + b). Winning outright
-      pays x * (1 + moneyline payout); failing to cover loses the full stake.
+      "moneyline": all of it on the moneyline.
     With no spread posted, underdogs go on the moneyline.
     """
     mode = DOG_BET if mode is None else mode
@@ -93,8 +130,7 @@ def bet_plan(ml, spread=None, spread_odds=None, stake=1.0, mode=None):
     if mode == "spread":
         return {"ml_stake": 0.0, "spread_stake": stake,
                 "spread_line": float(spread), "spread_odds": int(spread_odds)}
-    b = _payout(spread_odds)
-    y = round(stake / (1 + b), 3)
+    y = round(stake * min(1.0, max(0.0, float(DOG_SPREAD_SHARE))), 3)
     return {"ml_stake": round(stake - y, 3), "spread_stake": y,
             "spread_line": float(spread), "spread_odds": int(spread_odds)}
 
@@ -384,7 +420,7 @@ def pick_units(r):
 
 
 def is_split(r):
-    """True if any of the pick is on the spread (the combo or spread only)."""
+    """True if any of the pick is on the spread (the mix or spread only)."""
     return bool(_val(r, "spread_stake")) and _val(r, "spread_line") is not None
 
 
@@ -423,20 +459,20 @@ def two_way_frame(df):
         got, margin = ats_line(r), _margin(r)
         ats = ats_u = None
         ml_u = units(ml, r["status"])
-        combo_u = ml_u if ml < 0 else None   # the combo is for underdogs; favourites stay 1u ML
+        mix_u = ml_u if ml < 0 else None   # the mix is for underdogs; favourites stay 1u ML
         if got and margin is not None:
             cover = margin + got[0]
             ats = "won" if cover > 0 else "lost" if cover < 0 else "push"
             if got[1] is not None:
                 b = _payout(got[1])
                 ats_u = b if ats == "won" else -1.0 if ats == "lost" else 0.0
-                if ml > 0:   # spread y + its winnings x = y*b on the moneyline, 1u in total
-                    y = 1 / (1 + b)
-                    combo_u = round((1 - y) * ml_u + y * ats_u, 3)
-        out.append({"fav": ml < 0, "ml": r["status"], "ml_u": ml_u,
-                    "combo": None if combo_u is None else ("won" if combo_u > 0.004 else
-                                                           "lost" if combo_u < -0.004 else "push"),
-                    "combo_u": combo_u,
+                if ml > 0:   # the mix: DOG_SPREAD_SHARE on the spread, the rest on the moneyline
+                    s = min(1.0, max(0.0, float(DOG_SPREAD_SHARE)))
+                    mix_u = round((1 - s) * ml_u + s * ats_u, 3)
+        out.append({"date": r.get("game_date"), "fav": ml < 0, "ml": r["status"], "ml_u": ml_u,
+                    "mix": None if mix_u is None else ("won" if mix_u > 0.004 else
+                                                       "lost" if mix_u < -0.004 else "push"),
+                    "mix_u": mix_u,
                     "ats": ats, "ats_u": ats_u, "saved_line": _val(r, "spread_line") is not None,
                     "money": ("won" if pick_units(r) > 0 else "lost" if pick_units(r) < 0 else "push"),
                     "money_u": pick_units(r)})
@@ -444,25 +480,30 @@ def two_way_frame(df):
 
 
 # ---- Bet approaches: the same picks, bet four ways --------------------------
-APPROACHES = (
-    ("Moneyline only", "Every pick: 1u on the moneyline at the locked price."),
-    ("Spread only", "Every pick: 1u on the spread at its spread price."),
-    ("Combo", "Underdogs: bet the spread and put what it would win on the moneyline, 1u in total, "
-              "so losing but covering breaks even and winning outright pays both. Favourites: 1u moneyline."),
-    ("As bet", "Each pick as it was actually bet: the bet type set in Master Settings when it was made."),
-)
-# Which approach row is the live bet type (the page's headline record).
-APPROACH_FOR_BET = {"moneyline": "Moneyline only", "spread": "Spread only", "split": "Combo"}
+def approaches():
+    """(name, how it bets) for each bet model, the #1 model (the mix) first."""
+    s = round(100 * DOG_SPREAD_SHARE)
+    return ((mix_name(), f"#1 model. Underdogs: {s}% of the unit on the spread, {100 - s}% on the moneyline, "
+                         "so a cover makes money even if they lose outright. Favourites: 1u moneyline."),
+            ("Spread only", "Every pick: 1u on the spread at its spread price."),
+            ("Moneyline only", "Every pick: 1u on the moneyline at the locked price."),
+            ("As bet", "Each pick as it was actually bet: the bet type set in Master Settings when it was made."))
+
+
+def approach_for_bet(kind=None):
+    """The approach-table row for a bet type (the live one by default)."""
+    return {"mix": mix_name(), "spread": "Spread only", "moneyline": "Moneyline only"}.get(
+        DOG_BET if kind is None else kind, mix_name())
 
 
 def approach_table(tw):
     """The full-season record of every graded pick under each bet approach.
     Picks without a spread price are left out of the spread legs (counted)."""
     rows = []
-    for name, how in APPROACHES:
-        if name == "Combo":
-            part = tw[tw["combo_u"].notna()]
-            res, u = part["combo"], part["combo_u"]
+    for name, how in approaches():
+        if name == mix_name():
+            part = tw[tw["mix_u"].notna()]
+            res, u = part["mix"], part["mix_u"]
         elif name.startswith("As bet"):
             res, u = tw["money"], tw["money_u"]
         elif name.startswith("Moneyline"):
@@ -637,8 +678,8 @@ def _record(df):
     df = df.copy()
     df["units"] = [pick_units(r) for r in df.to_dict("records")]
     done = df[df["status"].isin(["won", "lost", "push"])]
-    # Graded by money result: an underdog split that loses but covers breaks
-    # even, so it's a push in the record, not a loss.
+    # Graded by money result: an underdog mix that loses but covers still makes
+    # money, so it's a win in the record (an older break-even combo was a push).
     w, l, p = int((done["units"] > 0).sum()), int((done["units"] < 0).sum()), int((done["units"] == 0).sum())
     risked = len(done)
     u = float(done["units"].sum())
@@ -763,9 +804,9 @@ def recap_sentence(r):
                     f"so both the moneyline and the {line} spread won: {u:+.2f} units.")
         cover = (mine - theirs) + float(r["spread_line"])
         if cover > 0:
-            return (f"{r['team']} lost {mine}-{theirs} to {opp} but covered {line}, so the spread "
-                    f"paid for the moneyline and the combo "
-                    + ("broke even (0.00 units)." if u == 0 else f"finished {u:+.2f} units."))
+            return (f"{r['team']} lost {mine}-{theirs} to {opp} but covered {line}, so the spread leg "
+                    f"won and the moneyline leg lost: "
+                    + ("break-even (0.00 units)." if u == 0 else f"{u:+.2f} units."))
         if cover == 0:
             return (f"{r['team']} lost {mine}-{theirs} to {opp}, a push on {line}, so only the "
                     f"moneyline part lost: {u:+.2f} units.")
@@ -791,9 +832,11 @@ def bet_line(r):
     x, y = float(r["ml_stake"]), float(r["spread_stake"])
     line, so = float(r["spread_line"]), int(r["spread_odds"])
     win = x * _payout(ml) + y * _payout(so)
+    cover_only = y * _payout(so) - x
     x2 = round(x, 2)    # shown so the two parts add up to exactly 1.00u
+    middle = "break-even" if abs(cover_only) < 0.005 else f"{cover_only:+.2f}u".replace("-", "−")
     return (f"{x2:.2f}u on the {fmt_odds(ml)} moneyline + {1 - x2:.2f}u on {line:+g} ({fmt_odds(so)}). "
-            f"Wins outright: {win:+.2f}u · loses but covers: break-even · doesn't cover: −1.00u.")
+            f"Wins outright: {win:+.2f}u · loses but covers: {middle} · doesn't cover: −1.00u.")
 
 
 def _card_label(r, bet, with_rank):
@@ -807,7 +850,7 @@ def _card_label(r, bet, with_rank):
             money = f"1u spread {float(r['spread_line']):+g} · wins {_payout(int(r['spread_odds'])):.2f}u"
         elif is_split(r):
             win = float(r["ml_stake"]) * _payout(ml) + float(r["spread_stake"]) * _payout(int(r["spread_odds"]))
-            money = f"combo ML + {float(r['spread_line']):+g} · wins {win:.2f}u"
+            money = f"mix ML + {float(r['spread_line']):+g} · wins {win:.2f}u"
         else:
             money = f"1u to win {_to_win(ml):.2f}u"
     else:
@@ -928,14 +971,15 @@ def how_picks_are_chosen():
 4. Each pick is locked at the price found then and never changes.
 
 **How each pick is bet** (the "As bet" record; set in Master Settings)
-- Underdogs now: {BET_TYPES.get(DOG_BET, DOG_BET)}.
-- Moneyline only: 1 unit on the moneyline. Spread only: 1 unit on the spread. Combo: bet the
-  spread and put what it would win on the moneyline (1 unit in total), so losing but covering
-  breaks even and winning outright pays both.
+- Underdogs now: {bet_label()}.
+- The three models: the **{mix_name()}** (#1: {round(100 * DOG_SPREAD_SHARE)}% of the unit on the spread, the rest on
+  the moneyline, so a cover makes money even when the dog loses), **spread only** (1 unit on the
+  spread) and **moneyline only** (1 unit on the moneyline). The page tracks all three on every
+  pick, whichever is bet.
 - Older favourite picks: 1 unit on the moneyline.
 
 **Bet approaches table**: the same graded picks bet each way, side by side, full season:
-""" + "\n".join(f"- **{n}**: {h}" for n, h in APPROACHES) + """
+""" + "\n".join(f"- **{n}**: {h}" for n, h in approaches()) + """
 
 **Line movement**: the price each pick locked at compared with DraftKings' closing line. A
 pick "moved our way" when the market made our side more likely to win before tip-off.
@@ -981,11 +1025,9 @@ def render_board():
 
     top = _load_or_explain("machine_top3", "db/machine_top3.sql")
     board = _load_or_explain("model_plays", "db/model_plays.sql")
-    board_rec = board_at = None
+    board_rec = None
     if board is not None and not board.empty:
         board, board_rec = _record(board)
-        btw = two_way_frame(board)
-        board_at = approach_table(btw) if not btw.empty else None
     plays = set() if board is None or board.empty else set(zip(board["game_id"].astype(str), board["side"]))
 
     if top is not None and top.empty:
@@ -994,44 +1036,82 @@ def render_board():
         top, rec = _record(top)
         tw = two_way_frame(top)
         at = approach_table(tw) if not tw.empty else None
-        graded = top[top["status"].isin(["won", "lost", "push"])].sort_values(["game_date", "rank"])
-        form = [float(u) for u in graded["units"].tail(10)]
+        # The live model records count only Underdog Edge picks (rules v5+);
+        # earlier picks were made under other rules (favourites, other checks).
+        edge = edge_picks(top)
+        etw = two_way_frame(edge) if not edge.empty else pd.DataFrame()
+        eat = approach_table(etw) if not etw.empty else None
 
-        # 1. The owner's chosen strategy, then the two headline records.
-        if at is not None:
-            s = at.loc[APPROACH_FOR_BET.get(DOG_BET, "Combo")]
-            st.markdown(mm_ui.hero("Your strategy · Top 3", s["Record"], float(s["Units"]),
-                                   float(str(s["ROI"]).rstrip("%")),
-                                   f"Underdog Edge · {BET_TYPES.get(DOG_BET, DOG_BET)}", form),
+        # 1. The #1 model (the live bet type, the mix by default) on Underdog Edge picks.
+        name = approach_for_bet()
+        row = None if eat is None else eat.loc[name]
+        col = {"Moneyline only": "ml_u", "Spread only": "ats_u"}.get(name, "mix_u")
+        form = ([] if etw.empty else
+                [float(u) for u in etw.sort_values("date")[col].dropna().tail(10)])
+        if row is not None and int(row["Picks"]):
+            st.markdown(mm_ui.hero("#1 model · Top 3", row["Record"], float(row["Units"]),
+                                   float(str(row["ROI"]).rstrip("%")),
+                                   f"Underdog Edge · {bet_label()}", form, span="since Underdog Edge"),
                         unsafe_allow_html=True)
-            waiting = int(tw[~tw["fav"]]["ats_u"].isna().sum())
-            if waiting and DOG_BET != "moneyline":
-                st.caption(f"{waiting} underdog pick{'s' if waiting != 1 else ''} without a spread price "
-                           "yet are left out of this record.")
-            items = [("Top 3 · moneyline", at.loc["Moneyline only", "Record"],
-                      float(at.loc["Moneyline only", "Units"]))]
-            if board_at is not None:
-                items.append(("Checklist plays", board_at.loc["Moneyline only", "Record"],
-                              float(board_at.loc["Moneyline only", "Units"])))
-            st.markdown(mm_ui.tiles(items), unsafe_allow_html=True)
+        else:   # no live Underdog Edge picks graded yet: show the backtest, labelled as one
+            bt = {k: v for k, *v in BACKTEST["rows"]}.get(DOG_BET, BACKTEST["rows"][0][1:])
+            st.markdown(mm_ui.hero(f"#1 model · {bt[0]}", bt[1], bt[2], bt[3],
+                                   f"{BACKTEST['picks']} qualifying games at DraftKings closing prices · "
+                                   "the live record starts with the first graded Underdog Edge pick",
+                                   [], span=f"Backtest · {BACKTEST['span']}"),
+                        unsafe_allow_html=True)
 
-        mm_ui.jumpbar([("Top 3", "mm-top3"), ("Approaches", "mm-approaches"),
+        mm_ui.jumpbar([("Models", "mm-models"), ("Backtest", "mm-backtest"), ("Top 3", "mm-top3"),
                        ("Recent", "mm-recent"), ("All plays", "mm-plays")])
 
-        # 2. Today's (or the latest) Top 3 as cards.
+        # 2. The three models side by side on the same Underdog Edge picks.
+        mm_ui.heading("The three models", "Live · Underdog Edge Top 3 · 1u per pick", anchor="mm-models")
+        live = []
+        for i, (kind, how) in enumerate((("mix", f"{round(100 * DOG_SPREAD_SHARE)}% spread + "
+                                                 f"{100 - round(100 * DOG_SPREAD_SHARE)}% moneyline"),
+                                         ("spread", "1u on the spread"), ("moneyline", "1u on the moneyline")), 1):
+            nm = approach_for_bet(kind)
+            v = None if eat is None else eat.loc[nm]
+            has = v is not None and int(v["Picks"])
+            live.append({"rank": i, "top": kind == DOG_BET, "name": nm, "how": how, "stats": [
+                ("Record", v["Record"] if has else "0-0", None),
+                ("Hit rate", v["Win %"] if has else "–", None),
+                ("Units", None, float(v["Units"]) if has else 0.0),
+                ("ROI", v["ROI"] if has else "–", None)]})
+        st.markdown(mm_ui.model_table(live), unsafe_allow_html=True)
+        if eat is None:
+            st.caption("No Underdog Edge picks graded yet. These fill in as picks are graded; the backtest "
+                       "below shows how the three models did on every qualifying game this season.")
+        else:
+            waiting = int(etw[~etw["fav"]]["ats_u"].isna().sum())
+            if waiting:
+                st.caption(f"{waiting} pick{'s' if waiting != 1 else ''} without a spread price yet "
+                           "are left out of the spread and mix records.")
+
+        # 3. The backtest the strategy came from, labelled as such.
+        mm_ui.heading("Backtest", f"{BACKTEST['picks']} qualifying games · {BACKTEST['span']}", anchor="mm-backtest")
+        st.markdown(mm_ui.model_table([
+            {"rank": i, "top": kind == "mix", "name": label,
+             "how": {"mix": "75% spread + 25% moneyline", "spread": "1u on the spread",
+                     "moneyline": "1u on the moneyline"}[kind] + f" · longest losing run {run}",
+             "stats": [("Record", wl, None), ("Units", None, u), ("ROI", f"{roi:+.1f}%", None),
+                       ("Worst drop", f"−{dd:.1f}u", None)]}
+            for i, (kind, label, wl, u, roi, dd, run) in enumerate(BACKTEST["rows"], 1)]), unsafe_allow_html=True)
+        st.caption("Backtest, not live results: every D1 game this season that would have qualified for "
+                   "Underdog Edge, at DraftKings closing prices (docs/model-review-2-2026-12-18.md). Record = "
+                   "bets that made / lost money; worst drop = the biggest fall from a high. Expect live results to be lower: the filter was chosen on "
+                   "this same data, and a realistic cover rate is about 55-58%.")
+        # 4. Today's (or the latest) Top 3 as cards.
         day, picks = _featured(top)
         today = datetime.now(cd.ET).date()
         mm_ui.heading(f"Top 3 · {day:%b %-d}",
                       "Today" if day == today else f"Next lock after {TOP3_LOCK_HOUR} AM ET", anchor="mm-top3")
+        if not picks.empty and edge_picks(picks).empty:
+            st.caption("Locked under the earlier rules (before Underdog Edge), so they're bet as made and "
+                       "left out of the three-model records. Underdog Edge picks start with the next Top 3.")
         for r in picks.to_dict("records"):
             _render_pick(r, plays, bet)
 
-        # 3. The same picks bet four ways, and the last few days.
-        if at is not None:
-            mm_ui.heading("Bet approaches", "Same Top 3 picks, 1u each", anchor="mm-approaches")
-            st.markdown(mm_ui.approach_bars(
-                [(name, float(v["Units"]), int(v["Picks"])) for name, v in at.iterrows() if v["Picks"]]),
-                unsafe_allow_html=True)
         earlier = top[top["game_date"] != day]
         if (earlier["status"].isin(["won", "lost", "push"])).any():
             mm_ui.heading("Recent picks", "Graded as bet", anchor="mm-recent")
@@ -1046,6 +1126,9 @@ def render_board():
                 ("Record · as bet", f"{rec['w']}-{rec['l']}" + (f"-{rec['p']}" if rec["p"] else ""), rec["units"]),
                 ("ROI · as bet", f"{rec['roi']:+.1f}%", f"{rec['pending']} pending")]), unsafe_allow_html=True)
             render_two_way(top)
+            if at is not None:
+                st.markdown("**Every Top 3 pick, all rules, bet each way**")
+                st.dataframe(at, width="stretch")
             ordered = top.sort_values(["game_date", "rank"], ascending=[False, True])
             show_all = len(ordered) > 15 and st.checkbox(f"Show all {len(ordered)} picks", key="top3_all")
             render_pick_cards(ordered, bet, with_rank=True, limit=None if show_all else 15)
