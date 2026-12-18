@@ -1,3 +1,7 @@
+[client]
+# Hides the developer menu (Deploy, settings) from visitors.
+toolbarMode = "viewer"
+
 [theme]
 base = "dark"
 
