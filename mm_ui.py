@@ -42,7 +42,18 @@ CSS = """
   letter-spacing:.02em;color:#f5f5f5;line-height:1.1}
 .mm-h2 span{font-size:.8rem;color:#a3a3a3}
 .mm-card{background:#141414;border:1px solid #2a2a2a;border-radius:16px;padding:14px 16px;display:flex;
-  flex-direction:column;gap:12px;margin-bottom:6px}
+  flex-direction:column;gap:12px;margin-bottom:6px;transition:border-color .15s ease,transform .15s ease,box-shadow .15s ease}
+.mm-card:hover{border-color:#5a1410;transform:translateY(-2px);box-shadow:0 10px 24px rgba(0,0,0,.45)}
+.mm-tile,.mm-hero{transition:border-color .15s ease}.mm-tile:hover{border-color:#3a3a3a}
+.mm-meter>div,.mm-track>div{animation:mm-grow .6s ease-out both;transform-origin:left}
+@keyframes mm-grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.mm-jump{display:flex;gap:8px;overflow-x:auto;padding:4px 0 10px;scrollbar-width:none}
+.mm-jump a{flex:0 0 auto;padding:8px 14px;min-height:36px;box-sizing:border-box;border-radius:999px;
+  border:1px solid #333;background:#141414;color:#f5f5f5 !important;font-size:.82rem;font-weight:600;
+  text-decoration:none !important;transition:background-color .15s ease,border-color .15s ease,transform .12s ease}
+.mm-jump a:hover{background:#2a0806;border-color:#e10600}.mm-jump a:active{transform:scale(.96)}
+.mm-anchor{scroll-margin-top:72px}
+@media (prefers-reduced-motion: reduce){.mm-card,.mm-jump a{transition:none}.mm-meter>div,.mm-track>div{animation:none}}
 .mm-row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 .mm-tags{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .mm-tag{font-size:.68rem;font-weight:600;color:#d4d4d4;border:1px solid #333;border-radius:6px;padding:2px 7px;
@@ -119,8 +130,16 @@ def tiles(items):
     return f"<div class='mm-tiles'>{cells}</div>"
 
 
-def heading(text, right=""):
-    st.markdown(f"<div class='mm-h2'><div class='mm-h2t' role='heading' aria-level='3'>{_e(text)}</div>"
+def jumpbar(items):
+    """[(label, anchor id)] as a row of pills that jump down the page."""
+    pills = "".join(f"<a href='#{a}'>{_e(lab)}</a>" for lab, a in items)
+    st.markdown(f"<nav class='mm-jump' aria-label='Jump to'>{pills}</nav>", unsafe_allow_html=True)
+
+
+def heading(text, right="", anchor=None):
+    id_attr = f" id='{_e(anchor)}'" if anchor else ""
+    st.markdown(f"<div class='mm-h2 mm-anchor'{id_attr}>"
+                f"<div class='mm-h2t' role='heading' aria-level='3'>{_e(text)}</div>"
                 f"<span>{_e(right)}</span></div>",
                 unsafe_allow_html=True)
 

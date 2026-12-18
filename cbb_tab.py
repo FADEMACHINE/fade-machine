@@ -230,14 +230,16 @@ def _march(games, r, model):
 
 
 # ---- Entry -----------------------------------------------------------------
-def render_cbb_tab():
-    app_settings.apply()   # admin Master Settings drive the checklist, Top 3 and lookahead
+def _season_data():
+    """(games, ratings, model) for the sections that need the whole season.
+    Built once per session view and only when such a section is open: the
+    Machine Model page reads its picks from Supabase and needs none of it."""
+    if "_cbb_season" in st.session_state.get("_cbb_run", {}):
+        return st.session_state["_cbb_run"]["_cbb_season"]
     season = cd.season_for()
-    # Branded loader on the first load of the session only (the season is
-    # cached after that, so showing it on every rerun would just flicker).
     first = not st.session_state.get("cbb_loaded_once")
     slot = st.empty()
-    if first:
+    if first:   # branded loader on the first load of the session only
         with slot.container():
             ui_extras.lottie("loader", height=90, key="cbb_loader")
             st.markdown("<div style='text-align:center;color:#a6a8ad'>Loading the college basketball "
@@ -249,34 +251,31 @@ def render_cbb_tab():
     if games.empty:
         st.info("College basketball data isn't reachable right now (ESPN scoreboard). Nothing is shown "
                 "rather than sample numbers. Try again shortly.")
-        return
+        return None
     if failed:
         st.caption(f"{failed} day(s) of the schedule didn't load and will retry on the next refresh.")
-
     ratings, model = cd.fit_ratings(games)
     done = int(games["completed"].sum())
     st.caption(f"{season - 1}-{str(season)[-2:]} season · {done:,} completed D1 games · "
                f"{len(ratings)} rated teams · refreshes every 30 min")
-    if ratings.empty:
-        st.info("No completed games yet this season, so there are no ratings. The board still shows lines.")
-        _board(games, ratings, model)
-        return
-    if done < 600:
+    if not ratings.empty and done < 600:
         st.warning("Early season: ratings are built from only a few games per team and pulled toward "
                    "average on purpose. Treat edges as a watchlist until teams have 8-10 games.")
-    ratings = _with_flags(ratings)
+    if not ratings.empty:
+        ratings = _with_flags(ratings)
+    out = (games, ratings, model)
+    st.session_state.setdefault("_cbb_run", {})["_cbb_season"] = out
+    return out
 
+
+def render_cbb_tab():
+    app_settings.apply()   # admin Master Settings drive the checklist, Top 3 and lookahead
+    st.session_state["_cbb_run"] = {}   # per-run memo for _season_data
     # on_change="rerun" + .open: only the section being viewed is built on each
-    # rerun, instead of all six (same pattern as the app's top-level tabs).
+    # rerun. The Machine Model opens first and loads no season data at all.
     model_board, board, value, power, team, march = st.tabs(
         ["🎯 Machine Model", "📅 Board", "💰 CBB Value", "📊 Power Ratings", "🔎 Team", "🏆 March Madness"],
         key="cbb_sections", on_change="rerun")
-    if board.open:
-        with board:
-            _board(games, ratings, model)
-    if value.open:
-        with value:
-            cbb_value.render_value(games, ratings, model)
     if model_board.open:
         with model_board:
             cbb_board.render_board()
@@ -284,14 +283,28 @@ def render_cbb_tab():
                 cbb_value.render_checklist()
             if auth_store.is_admin():
                 st.divider()
-                days, source = cbb_value.lookahead(games, ratings, model)
-                cbb_board.render_lookahead(days, cbb_value.STATS_SOURCES.get(source))
-    if power.open:
-        with power:
-            _ratings(ratings)
-    if team.open:
-        with team:
-            _team(games, ratings)
-    if march.open:
-        with march:
-            _march(games, ratings, model)
+                data = _season_data()
+                if data and not data[1].empty:
+                    days, source = cbb_value.lookahead(*data)
+                    cbb_board.render_lookahead(days, cbb_value.STATS_SOURCES.get(source))
+    for tab, fn in ((board, "board"), (value, "value"), (power, "power"), (team, "team"), (march, "march")):
+        if not tab.open:
+            continue
+        with tab:
+            data = _season_data()
+            if not data:
+                continue
+            games, ratings, model = data
+            if ratings.empty and fn != "board":
+                st.info("No completed games yet this season, so there are no ratings.")
+                continue
+            if fn == "board":
+                _board(games, ratings, model)
+            elif fn == "value":
+                cbb_value.render_value(games, ratings, model)
+            elif fn == "power":
+                _ratings(ratings)
+            elif fn == "team":
+                _team(games, ratings)
+            else:
+                _march(games, ratings, model)

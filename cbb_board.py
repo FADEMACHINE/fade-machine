@@ -399,7 +399,7 @@ def two_way_frame(df):
     need = [r for r in rows if _val(r, "spread_line") is None]
     if need:   # older picks: fetch closing lines in parallel (cached 12 hours)
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(ats_line, need))
     out = []
     for r in rows:
@@ -473,7 +473,7 @@ def line_moves(df):
     need = [r for r in done.to_dict("records") if _val(r, "close_ml") is None]
     if need:   # fetch ESPN summaries in parallel (cached 12 hours)
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(lambda r: cbb_matchups.closing_ml(r["game_id"], r["side"], team=r.get("team")), need))
     ml_moves, sp_moves = [], []
     for r in done.to_dict("records"):
@@ -973,26 +973,31 @@ def render_board():
                               float(board_at.loc["Moneyline only", "Units"])))
             st.markdown(mm_ui.tiles(items), unsafe_allow_html=True)
 
+        mm_ui.jumpbar([("Top 3", "mm-top3"), ("Approaches", "mm-approaches"),
+                       ("Recent", "mm-recent"), ("All plays", "mm-plays")])
+
         # 2. Today's (or the latest) Top 3 as cards.
         day, picks = _featured(top)
         today = datetime.now(cd.ET).date()
         mm_ui.heading(f"Top 3 · {day:%b %-d}",
-                      "Today" if day == today else f"Next lock after {TOP3_LOCK_HOUR} AM ET")
+                      "Today" if day == today else f"Next lock after {TOP3_LOCK_HOUR} AM ET", anchor="mm-top3")
         for r in picks.to_dict("records"):
             _render_pick(r, plays, bet)
 
         # 3. The same picks bet four ways, and the last few days.
         if at is not None:
-            mm_ui.heading("Bet approaches", "Same Top 3 picks, 1u each")
+            mm_ui.heading("Bet approaches", "Same Top 3 picks, 1u each", anchor="mm-approaches")
             st.markdown(mm_ui.approach_bars(
                 [(name, float(v["Units"]), int(v["Picks"])) for name, v in at.iterrows() if v["Picks"]]),
                 unsafe_allow_html=True)
         earlier = top[top["game_date"] != day]
         if (earlier["status"].isin(["won", "lost", "push"])).any():
-            mm_ui.heading("Recent picks", "Graded as bet")
+            mm_ui.heading("Recent picks", "Graded as bet", anchor="mm-recent")
             st.markdown(mm_ui.recent_list(earlier), unsafe_allow_html=True)
 
-        with st.expander("Top 3: full record, tables and every pick"):
+        # A toggle, not an expander: an expander builds everything inside it on
+        # every rerun even when closed; this builds the tables only when asked.
+        if st.toggle("Show the full Top 3 record, tables and every pick", key="mm_full_top3"):
             st.caption("As bet: favourites 1u on the moneyline; underdogs split so losing but covering breaks even.")
             st.markdown(mm_ui.tiles([
                 ("Record · as bet", f"{rec['w']}-{rec['l']}" + (f"-{rec['p']}" if rec["p"] else ""), rec["units"]),
@@ -1014,7 +1019,7 @@ def render_board():
 
     # 4. Every checklist play, condensed.
     if board is not None:
-        mm_ui.heading("Every checklist play", "Logged the moment a game qualifies")
+        mm_ui.heading("Every checklist play", "Logged the moment a game qualifies", anchor="mm-plays")
         if board.empty:
             st.info("No plays logged yet. They appear as soon as a game meets the checklist.")
         else:
@@ -1022,7 +1027,7 @@ def render_board():
             st.markdown(mm_ui.tiles([
                 ("Record · as bet", f"{r['w']}-{r['l']}" + (f"-{r['p']}" if r["p"] else ""), r["units"]),
                 ("ROI · as bet", f"{r['roi']:+.1f}%", f"{r['pending']} pending")]), unsafe_allow_html=True)
-            with st.expander("Checklist plays: tables and every pick"):
+            if st.toggle("Show every checklist play and its tables", key="mm_full_plays"):
                 render_two_way(board)
                 show_all = len(board) > 20 and st.checkbox(f"Show all {len(board)} plays", key="plays_all")
                 render_pick_cards(board, bet, limit=None if show_all else 20)
