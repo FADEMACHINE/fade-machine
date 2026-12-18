@@ -23,7 +23,7 @@ import auth_store
 import cbb_data as cd
 from bet_slips import fmt_odds, implied_prob_to_american
 
-RULES_BASE = "v3"      # bump when cbb_value.RULES change in a way that matters (v2: lane + value are gates; v3: weighted check points)
+RULES_BASE = "v4"      # bump when cbb_value.RULES change in a way that matters (v2: lane + value are gates; v3: weighted check points; v4: win % blended with the market)
 RULES_VERSION = RULES_BASE
 TOP3_LOCK_HOUR = 10    # ET: the day's Top 3 is chosen at the first check after this
 TOP_N = 3
@@ -873,7 +873,10 @@ def how_picks_are_chosen():
     return f"""
 **Checklist plays** (every game that qualifies, logged as soon as it does)
 1. The model's side must be in a price lane: favourites {fl[0]} to {fl[1]}, underdogs +{dl[0]} to +{dl[1]}.
-2. The model's win chance must beat the price's implied chance by at least {r['min_value_pts']:g} points ("value").
+2. The MACHINE win chance must beat the price's implied chance by at least {r['min_value_pts']:g} points ("value").
+   MACHINE win chance = {r['model_weight'] * 100:.0f}% the ratings model + {100 - r['model_weight'] * 100:.0f}% the book's
+   price with the vig removed. The ratings alone ran about 12 points too confident, so the market
+   carries most of the weight (rules v4; earlier picks used the ratings alone).
 3. Its passed checks must add up to at least {r['play_at']} points. Points per check:
 {weights}
    The price lane and value are requirements, not points. Picks logged under rules v1 counted

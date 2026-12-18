@@ -28,7 +28,7 @@ import auth_store
 import cbb_board
 import cbb_data as cd
 import cbb_matchups
-from bet_slips import american_to_implied_prob, fmt_odds, implied_prob_to_american
+from bet_slips import american_to_implied_prob, devig_two_way, fmt_odds, implied_prob_to_american
 
 TORVIK = "https://barttorvik.com"
 
@@ -38,7 +38,12 @@ REQUIRE_CORE = True  # a board PLAY must be in a price lane with model value (Ma
 RULES = {
     "fav_lane": (-300, -150),      # favourite lane, inclusive
     "dog_lane": (150, 300),        # underdog lane, inclusive
-    "min_value_pts": 3.0,          # model win% minus book implied%, in points
+    "min_value_pts": 2.0,          # MACHINE win% minus book implied%, in points
+    # MACHINE win% = this share of the ratings model + the rest from the book's
+    # no-vig price. The Dec 2026 review (docs/model-review-2026-12-18.md) found
+    # the ratings alone ~12 pts too confident and no better than the market, so
+    # the market carries most of the weight. 1.0 = ratings only (rules v3 and before).
+    "model_weight": 0.3,
     "play_at": 4,                  # check points (not counting the two gates) needed for a PLAY
     # Points each passed check is worth. Rebounds, turnovers, free throws and
     # schedule/fatigue are the owner's emphasis (2 each). Shooting profile only
@@ -456,6 +461,20 @@ def _check(name, passed, detail):
             "weight": 0 if name in GATES else weight(name)}
 
 
+def market_prob(ml, other_ml):
+    """The book's win chance for this side with the vig taken out. If the other
+    side's price is missing, the raw implied chance (vig left in)."""
+    if other_ml is None or pd.isna(other_ml):
+        return american_to_implied_prob(ml)
+    return devig_two_way(ml, other_ml)[0]
+
+
+def blend(ratings_wp, market_wp):
+    """MACHINE win %: RULES['model_weight'] of the ratings, the rest from the market."""
+    w = min(1.0, max(0.0, float(RULES["model_weight"])))
+    return w * ratings_wp + (1 - w) * market_wp
+
+
 def score_side(side, g, tv_rows, tv_proj, machine_wp, ctx, tv, game_day):
     """All ten checks for betting `side` ('home'/'away') on its moneyline."""
     other = "away" if side == "home" else "home"
@@ -470,17 +489,22 @@ def score_side(side, g, tv_rows, tv_proj, machine_wp, ctx, tv, game_day):
                          f"{fmt_odds(ml)} is {'in' if in_lane else 'outside'} the "
                          f"{fmt_odds(lo)}..{fmt_odds(hi)} / {fmt_odds(dlo)}..{fmt_odds(dhi)} lanes"))
 
-    # 2. Model value
+    # 2. Model value: the ratings blended with the market, against the price
     implied = american_to_implied_prob(ml)
-    wp = None if tv_proj is None else (tv_proj["home_wp"] if side == "home" else 1 - tv_proj["home_wp"])
+    raw = None if tv_proj is None else (tv_proj["home_wp"] if side == "home" else 1 - tv_proj["home_wp"])
+    mkt = market_prob(ml, g.get(f"{other}_ml"))
+    wp = None if raw is None else blend(raw, mkt)
     if wp is None:
         checks.append(_check("Model value", None, "No efficiency rating for one of the teams"))
         value = None
     else:
         value = 100 * (wp - implied)
+        w = RULES["model_weight"]
         checks.append(_check("Model value", value >= RULES["min_value_pts"],
-                             f"Model {100 * wp:.1f}% (fair {fmt_odds(implied_prob_to_american(wp))}) vs "
-                             f"book {100 * implied:.1f}% ({fmt_odds(ml)}): {value:+.1f} pts"))
+                             f"Ratings {100 * raw:.1f}% + market {100 * mkt:.1f}% (no vig), weighted "
+                             f"{100 * w:.0f}/{100 - 100 * w:.0f}: MACHINE {100 * wp:.1f}% "
+                             f"(fair {fmt_odds(implied_prob_to_american(wp))}) vs book {100 * implied:.1f}% "
+                             f"({fmt_odds(ml)}): {value:+.1f} pts"))
 
     # 3. Roster continuity
     checks.append(_check("Roster continuity", None,
@@ -570,6 +594,7 @@ def score_side(side, g, tv_rows, tv_proj, machine_wp, ctx, tv, game_day):
     if sp_line is None or pd.isna(sp_line) or sp_odds is None or pd.isna(sp_odds):
         sp_line = sp_odds = None
     return {"side": side, "ml": ml, "wp": wp, "value": value, "checks": checks,
+            "ratings_wp": raw, "market_wp": mkt,
             "passed": passed, "scored": scored, "points": points, "max_points": max_points,
             "in_lane": in_lane,
             "spread": None if sp_line is None else float(sp_line),
@@ -675,7 +700,7 @@ def render_value(season_games, ratings, model):
             "Matchup": f"{g['away']} {'vs' if g['neutral'] else '@'} {g['home']}",
             "Side": team,
             "ML": fmt_odds(p["ml"]),
-            "Model win %": None if p["wp"] is None else round(100 * p["wp"], 1),
+            "MACHINE win %": None if p["wp"] is None else round(100 * p["wp"], 1),
             "Fair": "" if p["wp"] is None else fmt_odds(implied_prob_to_american(p["wp"])),
             "Value (pts)": None if p["value"] is None else round(p["value"], 1),
             "Points": points_text(p),
@@ -729,8 +754,9 @@ def checklist_rows():
     m, d = RULES["ratings_settle"]
     return [
         ("Price lane", f"Moneyline between {fmt_odds(lo)} and {fmt_odds(hi)}, or {fmt_odds(dlo)} and {fmt_odds(dhi)}"),
-        ("Model value", f"Model win % beats the book's implied win % by {RULES['min_value_pts']:g}+ points "
-                        "(adjusted offensive/defensive efficiency and pace)"),
+        ("Model value", f"MACHINE win % beats the book's implied win % by {RULES['min_value_pts']:g}+ points. "
+                        f"MACHINE win % = {100 * RULES['model_weight']:.0f}% ratings (adjusted efficiency and "
+                        f"pace) + {100 - 100 * RULES['model_weight']:.0f}% the book's no-vig price"),
         ("Roster continuity", "Returning minutes. Not scored yet: no free data source"),
         ("Schedule / fatigue", f"Opponent on a back-to-back or 3rd game in 4 days while we're not, or "
                                f"{RULES['rest_edge_days']}+ more days of rest"),
