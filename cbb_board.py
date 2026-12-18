@@ -23,13 +23,17 @@ import auth_store
 import cbb_data as cd
 from bet_slips import fmt_odds, implied_prob_to_american
 
-RULES_BASE = "v4"      # bump when cbb_value.RULES change in a way that matters (v2: lane + value are gates; v3: weighted check points; v4: win % blended with the market)
+RULES_BASE = "v5"      # bump when cbb_value.RULES change in a way that matters (v2: lane + value are gates; v3: weighted check points; v4: win % blended with the market; v5: Underdog Edge)
 RULES_VERSION = RULES_BASE
 TOP3_LOCK_HOUR = 10    # ET: the day's Top 3 is chosen at the first check after this
 TOP_N = 3
 TABLES = ("model_plays", "machine_top3")
 PAUSED = False         # Master Settings: stop logging plays / locking the Top 3
-DOG_SPLIT = True       # Master Settings: underdogs split ML + spread at the break-even ratio
+DOG_BET = "split"      # Master Settings: how underdogs are bet, one of BET_TYPES
+# Underdog bet types. "split" (the combo): bet the spread and put what it would
+# win on the moneyline, so losing but covering breaks even.
+BET_TYPES = {"split": "Combo: spread + its winnings on the moneyline",
+             "moneyline": "Moneyline only", "spread": "Spread only"}
 SPLIT_COLUMNS = ("spread_line", "spread_odds", "ml_stake", "spread_stake")   # db/split_bets.sql
 
 
@@ -65,24 +69,30 @@ def _payout(odds):
     return odds / 100 if odds > 0 else 100 / abs(odds)
 
 
-def bet_plan(ml, spread=None, spread_odds=None, stake=1.0, split=None):
+def bet_plan(ml, spread=None, spread_odds=None, stake=1.0, mode=None):
     """How a pick's 1-unit stake is bet.
 
     Favourites: all of it on the moneyline.
-    Underdogs (when DOG_SPLIT is on and a spread is posted): split between the
-    moneyline (x) and the spread (y) so that losing outright but covering
-    breaks exactly even:  y * b = x  and  x + y = stake,  where b is the spread
-    payout per unit. So  y = stake / (1 + b)  and  x = stake * b / (1 + b).
-    Winning outright pays x * (1 + moneyline payout); failing to cover loses the
-    full stake.
+    Underdogs, by `mode` (DOG_BET unless given), when a spread is posted:
+      "moneyline": all of it on the moneyline.
+      "spread": all of it on the spread.
+      "split" (combo): bet the spread (y) and put what it would win on the
+      moneyline (x), so losing outright but covering breaks exactly even:
+      y * b = x  and  x + y = stake,  where b is the spread payout per unit.
+      So  y = stake / (1 + b)  and  x = stake * b / (1 + b). Winning outright
+      pays x * (1 + moneyline payout); failing to cover loses the full stake.
+    With no spread posted, underdogs go on the moneyline.
     """
-    split = DOG_SPLIT if split is None else split
-    if ml < 0 or not split or spread is None or spread_odds is None:
+    mode = DOG_BET if mode is None else mode
+    if ml < 0 or mode == "moneyline" or spread is None or spread_odds is None:
         # No split, but the pick side's spread is still saved so the pick can be
         # graded against the spread too (spread_stake 0 means it isn't bet).
         return {"ml_stake": stake, "spread_stake": 0.0,
                 "spread_line": None if spread is None else float(spread),
                 "spread_odds": None if spread_odds is None else int(spread_odds)}
+    if mode == "spread":
+        return {"ml_stake": 0.0, "spread_stake": stake,
+                "spread_line": float(spread), "spread_odds": int(spread_odds)}
     b = _payout(spread_odds)
     y = round(stake / (1 + b), 3)
     return {"ml_stake": round(stake - y, 3), "spread_stake": y,
@@ -153,11 +163,12 @@ def log_plays(plays, throttle=True):
 
 # ---- Machine Top 3 ---------------------------------------------------------
 def top3_candidates(results):
-    """The day's best-edge games: the model's side must be in a price lane with
-    positive model value. Ranked by check points, then value (pts)."""
-    pool = [r for r in results
-            if r["pick"]["in_lane"] and r["pick"]["value"] is not None and r["pick"]["value"] > 0]
-    return sorted(pool, key=lambda r: (-r["pick"]["points"], -r["pick"]["value"]))[:TOP_N]
+    """The day's best plays (Underdog Edge, rules v5): only games that qualify
+    as checklist plays, ranked by check points, then by how far the ratings
+    are above the market. Fewer than TOP_N on days with fewer plays."""
+    import cbb_value as cv
+    pool = [r for r in results if cv.is_play(r["pick"], cv.REQUIRE_CORE)]
+    return sorted(pool, key=lambda r: (-r["pick"]["points"], -(r["pick"].get("gap") or 0)))[:TOP_N]
 
 
 def has_top3(day):
@@ -373,7 +384,12 @@ def pick_units(r):
 
 
 def is_split(r):
+    """True if any of the pick is on the spread (the combo or spread only)."""
     return bool(_val(r, "spread_stake")) and _val(r, "spread_line") is not None
+
+
+def spread_only(r):
+    return is_split(r) and not _val(r, "ml_stake")
 
 
 # ---- Two ways to grade: outright and against the spread ---------------------
@@ -406,12 +422,21 @@ def two_way_frame(df):
         ml = int(r["ml"])
         got, margin = ats_line(r), _margin(r)
         ats = ats_u = None
+        ml_u = units(ml, r["status"])
+        combo_u = ml_u if ml < 0 else None   # the combo is for underdogs; favourites stay 1u ML
         if got and margin is not None:
             cover = margin + got[0]
             ats = "won" if cover > 0 else "lost" if cover < 0 else "push"
             if got[1] is not None:
-                ats_u = _payout(got[1]) if ats == "won" else -1.0 if ats == "lost" else 0.0
-        out.append({"fav": ml < 0, "ml": r["status"], "ml_u": units(ml, r["status"]),
+                b = _payout(got[1])
+                ats_u = b if ats == "won" else -1.0 if ats == "lost" else 0.0
+                if ml > 0:   # spread y + its winnings x = y*b on the moneyline, 1u in total
+                    y = 1 / (1 + b)
+                    combo_u = round((1 - y) * ml_u + y * ats_u, 3)
+        out.append({"fav": ml < 0, "ml": r["status"], "ml_u": ml_u,
+                    "combo": None if combo_u is None else ("won" if combo_u > 0.004 else
+                                                           "lost" if combo_u < -0.004 else "push"),
+                    "combo_u": combo_u,
                     "ats": ats, "ats_u": ats_u, "saved_line": _val(r, "spread_line") is not None,
                     "money": ("won" if pick_units(r) > 0 else "lost" if pick_units(r) < 0 else "push"),
                     "money_u": pick_units(r)})
@@ -420,14 +445,14 @@ def two_way_frame(df):
 
 # ---- Bet approaches: the same picks, bet four ways --------------------------
 APPROACHES = (
-    ("Favourites ML + underdogs spread",
-     "Favourites: 1u on the moneyline. Underdogs: 1u on the spread."),
-    ("As bet (current split)",
-     "Favourites: 1u on the moneyline. Underdogs: 1u split between moneyline and spread "
-     "so that losing but covering breaks even."),
     ("Moneyline only", "Every pick: 1u on the moneyline at the locked price."),
     ("Spread only", "Every pick: 1u on the spread at its spread price."),
+    ("Combo", "Underdogs: bet the spread and put what it would win on the moneyline, 1u in total, "
+              "so losing but covering breaks even and winning outright pays both. Favourites: 1u moneyline."),
+    ("As bet", "Each pick as it was actually bet: the bet type set in Master Settings when it was made."),
 )
+# Which approach row is the live bet type (the page's headline record).
+APPROACH_FOR_BET = {"moneyline": "Moneyline only", "spread": "Spread only", "split": "Combo"}
 
 
 def approach_table(tw):
@@ -435,11 +460,9 @@ def approach_table(tw):
     Picks without a spread price are left out of the spread legs (counted)."""
     rows = []
     for name, how in APPROACHES:
-        if name.startswith("Favourites ML"):
-            fav, dog = tw[tw["fav"]], tw[~tw["fav"]]
-            dog = dog[dog["ats_u"].notna()]
-            res = pd.concat([fav["ml"], dog["ats"]])
-            u = pd.concat([fav["ml_u"], dog["ats_u"]])
+        if name == "Combo":
+            part = tw[tw["combo_u"].notna()]
+            res, u = part["combo"], part["combo_u"]
         elif name.startswith("As bet"):
             res, u = tw["money"], tw["money_u"]
         elif name.startswith("Moneyline"):
@@ -727,6 +750,12 @@ def recap_sentence(r):
     wp = ("" if r.get("model_wp") is None or pd.isna(r.get("model_wp"))
           else f" (the model gave them {float(r['model_wp']) * 100:.0f}%)")
     u = pick_units(r)
+    if spread_only(r):
+        line = f"{float(r['spread_line']):+g}"
+        cover = (mine - theirs) + float(r["spread_line"])
+        verdict = "covered" if cover > 0 else "pushed on" if cover == 0 else "didn't cover"
+        return (f"{r['team']} {'beat' if mine > theirs else 'lost to'} {opp} {mine}-{theirs} and {verdict} "
+                f"{line}: the 1-unit spread bet {u:+.2f} units.")
     if is_split(r):
         line = f"{float(r['spread_line']):+g}"
         if status == "won":
@@ -735,7 +764,7 @@ def recap_sentence(r):
         cover = (mine - theirs) + float(r["spread_line"])
         if cover > 0:
             return (f"{r['team']} lost {mine}-{theirs} to {opp} but covered {line}, so the spread "
-                    f"paid for the moneyline and the split "
+                    f"paid for the moneyline and the combo "
                     + ("broke even (0.00 units)." if u == 0 else f"finished {u:+.2f} units."))
         if cover == 0:
             return (f"{r['team']} lost {mine}-{theirs} to {opp}, a push on {line}, so only the "
@@ -756,6 +785,9 @@ def bet_line(r):
     ml = int(r["ml"])
     if not is_split(r):
         return f"1 unit on the {fmt_odds(ml)} moneyline (wins {_payout(ml):.2f}u)."
+    if spread_only(r):
+        so = int(r["spread_odds"])
+        return (f"1 unit on {float(r['spread_line']):+g} ({fmt_odds(so)}), wins {_payout(so):.2f}u if they cover.")
     x, y = float(r["ml_stake"]), float(r["spread_stake"])
     line, so = float(r["spread_line"]), int(r["spread_odds"])
     win = x * _payout(ml) + y * _payout(so)
@@ -771,9 +803,11 @@ def _card_label(r, bet, with_rank):
     rank = f"#{int(r['rank'])} " if with_rank and r.get("rank") is not None else ""
     ml = int(r["ml"])
     if r["status"] == "pending":
-        if is_split(r):
+        if spread_only(r):
+            money = f"1u spread {float(r['spread_line']):+g} · wins {_payout(int(r['spread_odds'])):.2f}u"
+        elif is_split(r):
             win = float(r["ml_stake"]) * _payout(ml) + float(r["spread_stake"]) * _payout(int(r["spread_odds"]))
-            money = f"split ML + {float(r['spread_line']):+g} · wins {win:.2f}u"
+            money = f"combo ML + {float(r['spread_line']):+g} · wins {win:.2f}u"
         else:
             money = f"1u to win {_to_win(ml):.2f}u"
     else:
@@ -871,31 +905,36 @@ def how_picks_are_chosen():
                         + ("not counted" if cv.weight(n) == 0 else f"{cv.weight(n)} pt{'s' if cv.weight(n) != 1 else ''}")
                         for n in order)
     return f"""
+**Underdog Edge** (rules v5, from the strategy review in docs/model-review-2-2026-12-18.md)
+
 **Checklist plays** (every game that qualifies, logged as soon as it does)
-1. The model's side must be in a price lane: favourites {fl[0]} to {fl[1]}, underdogs +{dl[0]} to +{dl[1]}.
-2. The MACHINE win chance must beat the price's implied chance by at least {r['min_value_pts']:g} points ("value").
-   MACHINE win chance = {r['model_weight'] * 100:.0f}% the ratings model + {100 - r['model_weight'] * 100:.0f}% the book's
-   price with the vig removed. The ratings alone ran about 12 points too confident, so the market
-   carries most of the weight (rules v4; earlier picks used the ratings alone).
+1. Price lane: underdogs +{dl[0]} to +{dl[1]}""" + (f", or favourites {fl[0]} to {fl[1]}" if r["favourites"] else
+   ". Favourites aren't bet: across every game this season they lost money") + f""".
+2. Ratings agree: the ratings model's win chance must be at least the market's (the book's
+   price with the vig removed){f" plus {r['min_gap_pts']:g} points" if r['min_gap_pts'] else ""}. Bigger gaps didn't win more,
+   so agreement is the bar. The MACHINE win chance shown on each pick blends
+   {r['model_weight'] * 100:.0f}% ratings with {100 - r['model_weight'] * 100:.0f}% the market.
 3. Its passed checks must add up to at least {r['play_at']} points. Points per check:
 {weights}
-   The price lane and value are requirements, not points. Picks logged under rules v1 counted
-   them as checks (so their "checks passed" is 2 higher); v1 and v2 picks counted every check as 1.
+   With free throws and turnovers at 2 points and a 2-point bar, a play needs one of those two:
+   the only checks that held up on every game this season. The price lane and ratings
+   agreement are requirements, not points. Older picks were made under earlier rules (each
+   pick saves its rules version).
 
 **MACHINE Top 3** (locked once a day at the first check after {TOP3_LOCK_HOUR} AM ET)
-1. Starts from every game where the model's side is in a price lane with any positive value
-   (above 0 points, not the {r['min_value_pts']:g}-point bar plays need).
-2. Ranks them by check points, then by value, and locks the top {TOP_N}.
-3. So a Top 3 pick doesn't have to be a checklist play: on thin days it can be a game with
-   fewer points or very little value. On days with fewer than {TOP_N} candidates, fewer are locked.
+1. Only games that qualify as checklist plays.
+2. Ranked by check points, then by how far the ratings are above the market; the top {TOP_N} lock.
+3. On days with fewer than {TOP_N} plays, fewer are locked.
 4. Each pick is locked at the price found then and never changes.
 
-**How each pick is bet** (the "As bet" record)
-- Favourites: 1 unit on the moneyline.
-- Underdogs: 1 unit split between the moneyline and the spread, sized so that losing but
-  covering breaks even.
+**How each pick is bet** (the "As bet" record; set in Master Settings)
+- Underdogs now: {BET_TYPES.get(DOG_BET, DOG_BET)}.
+- Moneyline only: 1 unit on the moneyline. Spread only: 1 unit on the spread. Combo: bet the
+  spread and put what it would win on the moneyline (1 unit in total), so losing but covering
+  breaks even and winning outright pays both.
+- Older favourite picks: 1 unit on the moneyline.
 
-**Bet approaches table**: the same graded picks under four ways of betting them, full season:
+**Bet approaches table**: the same graded picks bet each way, side by side, full season:
 """ + "\n".join(f"- **{n}**: {h}" for n, h in APPROACHES) + """
 
 **Line movement**: the price each pick locked at compared with DraftKings' closing line. A
@@ -960,13 +999,13 @@ def render_board():
 
         # 1. The owner's chosen strategy, then the two headline records.
         if at is not None:
-            s = at.loc["Favourites ML + underdogs spread"]
+            s = at.loc[APPROACH_FOR_BET.get(DOG_BET, "Combo")]
             st.markdown(mm_ui.hero("Your strategy · Top 3", s["Record"], float(s["Units"]),
                                    float(str(s["ROI"]).rstrip("%")),
-                                   "Favourites on the moneyline, underdogs on the spread", form),
+                                   f"Underdog Edge · {BET_TYPES.get(DOG_BET, DOG_BET)}", form),
                         unsafe_allow_html=True)
             waiting = int(tw[~tw["fav"]]["ats_u"].isna().sum())
-            if waiting:
+            if waiting and DOG_BET != "moneyline":
                 st.caption(f"{waiting} underdog pick{'s' if waiting != 1 else ''} without a spread price "
                            "yet are left out of this record.")
             items = [("Top 3 · moneyline", at.loc["Moneyline only", "Record"],
@@ -1001,7 +1040,8 @@ def render_board():
         # A toggle, not an expander: an expander builds everything inside it on
         # every rerun even when closed; this builds the tables only when asked.
         if st.toggle("Show the full Top 3 record, tables and every pick", key="mm_full_top3"):
-            st.caption("As bet: favourites 1u on the moneyline; underdogs split so losing but covering breaks even.")
+            st.caption(f"As bet: each pick as it was bet when made. Underdogs are now bet as "
+                       f"{BET_TYPES.get(DOG_BET, DOG_BET).lower()}; older favourite picks were 1u on the moneyline.")
             st.markdown(mm_ui.tiles([
                 ("Record · as bet", f"{rec['w']}-{rec['l']}" + (f"-{rec['p']}" if rec["p"] else ""), rec["units"]),
                 ("ROI · as bet", f"{rec['roi']:+.1f}%", f"{rec['pending']} pending")]), unsafe_allow_html=True)

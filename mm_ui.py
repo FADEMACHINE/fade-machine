@@ -198,7 +198,10 @@ def pick_card(r, checks, is_play, tip=""):
     unit = "pts" if checks and all("weight" in c for c in checks) else "checks"
     legs = ""
     sp, ss = r.get("spread_line"), r.get("spread_stake")
-    if ss and sp is not None and not pd.isna(sp) and float(ss) > 0:
+    if ss and sp is not None and not pd.isna(sp) and float(ss) > 0 and not float(r.get("ml_stake") or 0):
+        legs = (f"<div class='mm-legs'><span class='mm-leg'>Spread <b class='mm-mono'>1.00u {float(sp):+g}</b>"
+                f"</span></div>")
+    elif ss and sp is not None and not pd.isna(sp) and float(ss) > 0:
         x = round(float(r["ml_stake"]), 2)
         legs = (f"<div class='mm-legs'><span class='mm-leg'>ML <b class='mm-mono'>{x:.2f}u {fmt_odds(ml)}</b></span>"
                 f"<span class='mm-leg'>Spread <b class='mm-mono'>{1 - x:.2f}u {float(sp):+g}</b></span></div>")

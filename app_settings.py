@@ -20,11 +20,13 @@ DEFAULTS = {
     "model_paused": False,     # stop logging plays and locking the Top 3 (grading continues)
     # Check points needed for a PLAY, not counting the price lane and model
     # value (required separately). New key: "play_at_real" counted checks, not points.
-    "play_at_points": 4,
+    # Underdog Edge (rules v5): 2 points = free throws or turnovers must pass.
+    "play_at_points": 2,
     # Points each passed check is worth (0 = shown but not counted).
-    "w_reb": 2, "w_to": 2, "w_ft": 2, "w_rest": 2, "w_shoot_fav": 1, "w_motivation": 0,
-    "require_core": True,      # a PLAY must be in a price lane with model value
-    "min_value_pts": 2.0,
+    "w_reb": 0, "w_to": 2, "w_ft": 2, "w_rest": 0, "w_shoot_fav": 1, "w_motivation": 0,
+    "require_core": True,      # a PLAY must be in a price lane with the ratings agreeing
+    "bet_favourites": False,   # Underdog Edge: favourites aren't bet
+    "min_gap_pts": 0.0,        # ratings win % minus the market's no-vig win %, needed for a play
     "model_weight": 0.3,       # share of the ratings in the MACHINE win %; the rest is the no-vig market price
     "fav_lane_lo": -300, "fav_lane_hi": -150,
     "dog_lane_lo": 150, "dog_lane_hi": 300,
@@ -34,7 +36,7 @@ DEFAULTS = {
     "top3_lock_hour": 10,      # ET
     "top_n": 3,                # picks per day (the table allows up to 3)
     "lookahead_days": 1,       # admin lookahead
-    "dog_split": True,         # underdogs: break-even split between moneyline and spread
+    "dog_bet": "split",        # underdogs: "split" (combo), "moneyline" or "spread" (cbb_board.BET_TYPES)
 }
 
 
@@ -50,6 +52,10 @@ def _clean(raw):
         if k not in (raw or {}):
             continue
         v = raw[k]
+        if isinstance(default, str):
+            if k == "dog_bet" and v in cbb_board.BET_TYPES:
+                out[k] = v
+            continue
         try:
             out[k] = (bool(v) if isinstance(default, bool) else
                       int(v) if isinstance(default, int) else float(v))
@@ -82,7 +88,8 @@ def apply(settings=None, updated_at=None):
     r = cbb_value.RULES
     r["play_at"] = settings["play_at_points"]
     r["weights"] = {**r["weights"], **{name: settings[key] for key, name in WEIGHT_KEYS}}
-    r["min_value_pts"] = settings["min_value_pts"]
+    r["min_gap_pts"] = settings["min_gap_pts"]
+    r["favourites"] = settings["bet_favourites"]
     r["model_weight"] = min(1.0, max(0.0, settings["model_weight"]))
     r["fav_lane"] = (settings["fav_lane_lo"], settings["fav_lane_hi"])
     r["dog_lane"] = (settings["dog_lane_lo"], settings["dog_lane_hi"])
@@ -96,7 +103,7 @@ def apply(settings=None, updated_at=None):
     cbb_board.TOP3_LOCK_HOUR = settings["top3_lock_hour"]
     cbb_board.TOP_N = max(1, min(3, settings["top_n"]))
     cbb_board.PAUSED = settings["model_paused"]
-    cbb_board.DOG_SPLIT = settings["dog_split"]
+    cbb_board.DOG_BET = settings["dog_bet"]
     base = cbb_board.RULES_BASE
     cbb_board.RULES_VERSION = base if not updated_at else f"{base}-{str(updated_at)[:16]}"
     return settings
@@ -146,8 +153,13 @@ def render_admin_settings():
         c = st.columns(2)
         play_at = c[0].slider("Check points needed to qualify (besides lane + value)", 1, 12,
                               settings["play_at_points"])
-        min_value = c[1].number_input("Minimum model value (pts)", 0.0, 20.0,
-                                      float(settings["min_value_pts"]), step=0.5)
+        min_gap = c[1].number_input("Ratings edge over the market needed (pts)", -10.0, 20.0,
+                                    float(settings["min_gap_pts"]), step=0.5,
+                                    help="Ratings win % minus the book's no-vig win %. 0 = the ratings "
+                                         "just have to agree with the pick.")
+        bet_favs = st.toggle("Bet favourites too", value=settings["bet_favourites"],
+                             help="Off (Underdog Edge): only underdogs in the dog lane are bet. Favourites "
+                                  "lost money across every game this season.")
         model_weight = st.slider("Ratings weight in the MACHINE win %", 0.0, 1.0,
                                  float(settings["model_weight"]), step=0.05,
                                  help="The rest comes from the book's price with the vig removed. "
@@ -174,9 +186,11 @@ def render_admin_settings():
                    for i, (key, name) in enumerate(WEIGHT_KEYS)}
 
         st.markdown("**How underdogs are bet**")
-        dog_split = st.toggle("Split underdogs between moneyline and spread (break-even if they lose but cover)",
-                              value=settings["dog_split"],
-                              help="Off: every pick is 1 unit on the moneyline. Applies to picks made after you save.")
+        kinds = list(cbb_board.BET_TYPES)
+        dog_bet = st.radio("Bet type", kinds, index=kinds.index(settings["dog_bet"]),
+                           format_func=cbb_board.BET_TYPES.get, horizontal=True,
+                           help="Combo: bet the spread and put what it would win on the moneyline, so "
+                                "losing but covering breaks even. Applies to picks made after you save.")
 
         st.markdown("**MACHINE Top 3**")
         c = st.columns(2)
@@ -193,10 +207,10 @@ def render_admin_settings():
 
     if saved:
         new = {"model_paused": paused, "play_at_points": play_at, "require_core": require_core, **weights,
-               "min_value_pts": min_value, "model_weight": model_weight, "fav_lane_lo": fav_lo, "fav_lane_hi": fav_hi,
+               "min_gap_pts": min_gap, "bet_favourites": bet_favs, "model_weight": model_weight, "fav_lane_lo": fav_lo, "fav_lane_hi": fav_hi,
                "dog_lane_lo": dog_lo, "dog_lane_hi": dog_hi, "rest_edge_days": rest,
                "ft_edge": ft_edge, "ft_min_pct": ft_min, "reb_edge": reb, "to_edge": to,
-               "top3_lock_hour": lock, "top_n": top_n, "lookahead_days": look, "dog_split": dog_split}
+               "top3_lock_hour": lock, "top_n": top_n, "lookahead_days": look, "dog_bet": dog_bet}
         if fav_lo > fav_hi or dog_lo > dog_hi:
             st.error("Each lane's 'from' must be the longer price: e.g. favourites -300 to -150, dogs +150 to +300.")
         else:

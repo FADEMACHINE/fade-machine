@@ -149,3 +149,41 @@ they covered 60–66% of the time. Your split bet already does part of this.
   least proven part.
 - The every-game test approximates the app's ratings with the MACHINE season
   ratings.
+
+## Addendum: moneyline vs spread vs combo on Underdog Edge picks
+
+These are the same Underdog Edge picks bet three ways, 1 unit of risk each. The
+combo bets the spread and puts what it would win on the moneyline (about 0.48u
+moneyline and 0.52u spread at −110), so a dog that loses but covers breaks even.
+"Max drawdown" is the biggest drop from a high point, in units.
+
+**Every game, closing prices (85 picks):**
+
+| Bet type | Hit rate | Units | ROI | 90% range | Max drawdown | Longest losing run | Return per unit of swing |
+|---|---|---|---|---|---|---|---|
+| Moneyline only | 45% | **+28.2** | **+33.1%** | +6..+60% | 6.4u | 5 | 0.22 |
+| Combo | 48% (+18 break-evens) | +24.5 | +28.8% | +9..+48% | 3.8u | 3 | 0.27 |
+| Spread only | **66%** | +21.7 | +25.5% | **+10..+41%** | **3.5u** | **3** | **0.28** |
+
+**ROI on the other samples:**
+
+| Sample | Moneyline only | Combo | Spread only |
+|---|---|---|---|
+| Leaving out games the model picked (50) | +18.7% | +24.0% | **+29.6%** |
+| November (54) | **+37.2%** | +35.3% | +34.2% |
+| December (31) | **+26.0%** | +17.6% | +10.4% |
+| Your logged plays that qualify, at locked prices (47) | **+27.7%** | +20.2% | +13.6% |
+| Every dog +150..+300, no filter (353) | −4.0% | −0.3% | +3.2% |
+
+**What this says:**
+- **Moneyline only** made the most money in 4 of 5 samples, but with the biggest
+  swings: roughly twice the drawdown, longer losing runs and the widest range.
+- **Spread only** is the steadiest and has the highest hit rate (60–68%). It's the
+  only one whose 90% range stays above zero in both the full and independent samples.
+  But it was the weakest in December and on your own picks.
+- **The combo** lands between the other two in every sample. It's never the best,
+  never the worst, and keeps drawdowns close to spread-only.
+- **Default in the app: the combo**, since it gives up a little upside for much
+  smoother results while the edge is still unproven. Switch it in Master Settings
+  (Profile → ⚙️ Master Settings → How underdogs are bet). The Machine Model page
+  tracks all three side by side for every graded pick.

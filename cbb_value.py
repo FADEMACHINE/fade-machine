@@ -38,19 +38,26 @@ REQUIRE_CORE = True  # a board PLAY must be in a price lane with model value (Ma
 RULES = {
     "fav_lane": (-300, -150),      # favourite lane, inclusive
     "dog_lane": (150, 300),        # underdog lane, inclusive
-    "min_value_pts": 2.0,          # MACHINE win% minus book implied%, in points
+    # Underdog Edge (rules v5, docs/model-review-2-2026-12-18.md): favourites
+    # lost across every game this season (-200..-300 covered 41%), so they're
+    # only bet when an admin turns this on.
+    "favourites": False,
+    # "Ratings agree": ratings win% minus the book's no-vig win%, in points,
+    # needed for a play. Bigger gaps didn't win more, so the bar is agreement (0).
+    "min_gap_pts": 0.0,
     # MACHINE win% = this share of the ratings model + the rest from the book's
     # no-vig price. The Dec 2026 review (docs/model-review-2026-12-18.md) found
     # the ratings alone ~12 pts too confident and no better than the market, so
     # the market carries most of the weight. 1.0 = ratings only (rules v3 and before).
     "model_weight": 0.3,
-    "play_at": 4,                  # check points (not counting the two gates) needed for a PLAY
-    # Points each passed check is worth. Rebounds, turnovers, free throws and
-    # schedule/fatigue are the owner's emphasis (2 each). Shooting profile only
-    # counts for favourites: for underdogs it ran backwards in the backtest.
-    # Motivation passed 2 times in 121 plays, so it's shown but not counted.
-    "weights": {"Rebounding": 2, "Guards / turnovers": 2, "Free throws": 2,
-                "Schedule / fatigue": 2, "Shooting profile": 1, "Motivation": 0,
+    "play_at": 2,                  # check points (not counting the two gates) needed for a PLAY
+    # Points each passed check is worth. Underdog Edge: free throws and
+    # turnovers are the only checks that held up on every game this season
+    # (dogs passing either: +21% ROI, 60% covers), so a play needs one of them.
+    # Rest-edge sides lost 17-19% and rebounding did nothing: shown, not counted.
+    # Shooting profile only counts for favourites; Motivation almost never fires.
+    "weights": {"Rebounding": 0, "Guards / turnovers": 2, "Free throws": 2,
+                "Schedule / fatigue": 0, "Shooting profile": 1, "Motivation": 0,
                 "Ratings lag": 1, "Roster continuity": 1},
     "ratings_settle": (12, 15),    # (month, day) ratings stop leaning on priors
     "rest_edge_days": 2,           # extra rest days that count as an edge
@@ -484,10 +491,14 @@ def score_side(side, g, tv_rows, tv_proj, machine_wp, ctx, tv, game_day):
 
     # 1. Price lane
     lo, hi = RULES["fav_lane"]; dlo, dhi = RULES["dog_lane"]
-    in_lane = lo <= ml <= hi or dlo <= ml <= dhi
+    if RULES["favourites"]:
+        in_lane = lo <= ml <= hi or dlo <= ml <= dhi
+        lanes = f"{fmt_odds(lo)}..{fmt_odds(hi)} / {fmt_odds(dlo)}..{fmt_odds(dhi)} lanes"
+    else:
+        in_lane = dlo <= ml <= dhi
+        lanes = f"{fmt_odds(dlo)}..{fmt_odds(dhi)} underdog lane (favourites aren't bet)"
     checks.append(_check("Price lane", in_lane,
-                         f"{fmt_odds(ml)} is {'in' if in_lane else 'outside'} the "
-                         f"{fmt_odds(lo)}..{fmt_odds(hi)} / {fmt_odds(dlo)}..{fmt_odds(dhi)} lanes"))
+                         f"{fmt_odds(ml)} is {'in' if in_lane else 'outside'} the {lanes}"))
 
     # 2. Model value: the ratings blended with the market, against the price
     implied = american_to_implied_prob(ml)
@@ -496,15 +507,16 @@ def score_side(side, g, tv_rows, tv_proj, machine_wp, ctx, tv, game_day):
     wp = None if raw is None else blend(raw, mkt)
     if wp is None:
         checks.append(_check("Model value", None, "No efficiency rating for one of the teams"))
-        value = None
+        value = gap = None
     else:
         value = 100 * (wp - implied)
-        w = RULES["model_weight"]
-        checks.append(_check("Model value", value >= RULES["min_value_pts"],
-                             f"Ratings {100 * raw:.1f}% + market {100 * mkt:.1f}% (no vig), weighted "
-                             f"{100 * w:.0f}/{100 - 100 * w:.0f}: MACHINE {100 * wp:.1f}% "
-                             f"(fair {fmt_odds(implied_prob_to_american(wp))}) vs book {100 * implied:.1f}% "
-                             f"({fmt_odds(ml)}): {value:+.1f} pts"))
+        gap = 100 * (raw - mkt)
+        need = RULES["min_gap_pts"]
+        checks.append(_check("Model value", gap >= need,
+                             f"Ratings {100 * raw:.1f}% vs market {100 * mkt:.1f}% (no vig): ratings "
+                             f"{'agree' if gap >= need else 'disagree'} ({gap:+.1f} pts, needs {need:+g}). "
+                             f"MACHINE {100 * wp:.1f}% (fair {fmt_odds(implied_prob_to_american(wp))}) vs book "
+                             f"{100 * implied:.1f}% ({fmt_odds(ml)}): value {value:+.1f} pts"))
 
     # 3. Roster continuity
     checks.append(_check("Roster continuity", None,
@@ -593,7 +605,7 @@ def score_side(side, g, tv_rows, tv_proj, machine_wp, ctx, tv, game_day):
     sp_line, sp_odds = g.get(f"{side}_spread_line"), g.get(f"{side}_spread_odds")
     if sp_line is None or pd.isna(sp_line) or sp_odds is None or pd.isna(sp_odds):
         sp_line = sp_odds = None
-    return {"side": side, "ml": ml, "wp": wp, "value": value, "checks": checks,
+    return {"side": side, "ml": ml, "wp": wp, "value": value, "gap": gap, "checks": checks,
             "ratings_wp": raw, "market_wp": mkt,
             "passed": passed, "scored": scored, "points": points, "max_points": max_points,
             "in_lane": in_lane,
@@ -621,7 +633,10 @@ def evaluate_day(day_games, season_games, tv, ratings, model):
                for s in ("home", "away")}
         sides = [score_side(s, g, rows, proj, mp["home_wp"] if mp else None, ctx, tv, game_day)
                  for s in ("home", "away")]
-        best = max(sides, key=lambda r: (r["points"], r["value"] if r["value"] is not None else -99))
+        # A side that qualifies beats one that doesn't (favourites can score
+        # more points but aren't bet), then points, then value.
+        best = max(sides, key=lambda r: (is_play(r, REQUIRE_CORE), r["points"],
+                                         r["value"] if r["value"] is not None else -99))
         out.append({"game": g, "pick": best, "proj": proj, "matched": all(v is not None for v in rows.values())})
     return out
 
@@ -630,6 +645,8 @@ def _bet_text(p):
     plan = cbb_board.bet_plan(int(p["ml"]), p.get("spread"), p.get("spread_odds"))
     if not plan["spread_stake"]:
         return f"1u ML {fmt_odds(int(p['ml']))}"
+    if not plan["ml_stake"]:
+        return f"1u spread {plan['spread_line']:+g} ({fmt_odds(plan['spread_odds'])})"
     x2 = round(plan["ml_stake"], 2)    # the two parts always show as 1.00u
     return (f"{x2:.2f}u ML {fmt_odds(int(p['ml']))} + "
             f"{1 - x2:.2f}u {plan['spread_line']:+g} ({fmt_odds(plan['spread_odds'])})")
@@ -637,7 +654,8 @@ def _bet_text(p):
 
 def is_play(pick, require_core, need=None):
     need = RULES["play_at"] if need is None else need
-    core_ok = pick["in_lane"] and pick["value"] is not None and pick["value"] >= RULES["min_value_pts"]
+    gap = pick.get("gap")
+    core_ok = pick["in_lane"] and gap is not None and gap >= RULES["min_gap_pts"]
     return pick["points"] >= need and (core_ok or not require_core)
 
 
@@ -703,6 +721,7 @@ def render_value(season_games, ratings, model):
             "MACHINE win %": None if p["wp"] is None else round(100 * p["wp"], 1),
             "Fair": "" if p["wp"] is None else fmt_odds(implied_prob_to_american(p["wp"])),
             "Value (pts)": None if p["value"] is None else round(p["value"], 1),
+            "Ratings edge (pts)": None if p.get("gap") is None else round(p["gap"], 1),
             "Points": points_text(p),
             "Bet": _bet_text(p),
             "Flags": "Neutral site" if g["neutral"] else "",
@@ -753,10 +772,13 @@ def checklist_rows():
     lo, hi = RULES["fav_lane"]; dlo, dhi = RULES["dog_lane"]
     m, d = RULES["ratings_settle"]
     return [
-        ("Price lane", f"Moneyline between {fmt_odds(lo)} and {fmt_odds(hi)}, or {fmt_odds(dlo)} and {fmt_odds(dhi)}"),
-        ("Model value", f"MACHINE win % beats the book's implied win % by {RULES['min_value_pts']:g}+ points. "
-                        f"MACHINE win % = {100 * RULES['model_weight']:.0f}% ratings (adjusted efficiency and "
-                        f"pace) + {100 - 100 * RULES['model_weight']:.0f}% the book's no-vig price"),
+        ("Price lane", f"Underdog moneyline between {fmt_odds(dlo)} and {fmt_odds(dhi)}"
+                       + (f", or a favourite between {fmt_odds(lo)} and {fmt_odds(hi)}" if RULES["favourites"]
+                          else " (favourites aren't bet)")),
+        ("Model value", "Ratings agree: the ratings' win % (adjusted efficiency and pace) is at least the "
+                        f"book's no-vig win %" + (f" plus {RULES['min_gap_pts']:g} points" if RULES["min_gap_pts"] else "")
+                        + f". The MACHINE win % shown blends {100 * RULES['model_weight']:.0f}% ratings with "
+                        f"{100 - 100 * RULES['model_weight']:.0f}% the market"),
         ("Roster continuity", "Returning minutes. Not scored yet: no free data source"),
         ("Schedule / fatigue", f"Opponent on a back-to-back or 3rd game in 4 days while we're not, or "
                                f"{RULES['rest_edge_days']}+ more days of rest"),
@@ -780,17 +802,22 @@ def render_checklist(need=None):
     pts = lambda n: "required" if n in GATES else ("not counted" if weight(n) == 0 else str(weight(n)))
     st.markdown("| # | Check | Points | To pass |\n|---|---|---|---|\n" + "\n".join(
         f"| {i} | **{name}** | {pts(name)} | {rule} |" for i, (name, rule) in enumerate(rows, 1)))
-    st.markdown(f"**A game qualifies for the MACHINE MODEL when it's in a price lane with model value "
-                f"(the first two rows, required) and its passed checks add up to {need}+ points.** "
-                "Neutral sites are flagged for a closer look but "
+    st.markdown(f"**A game qualifies for the MACHINE MODEL (Underdog Edge) when it's in the price lane with "
+                f"the ratings agreeing (the first two rows, required) and its passed checks add up to {need}+ "
+                "points.** Neutral sites are flagged for a closer look but "
                 "not scored. Stats: CollegeBasketballData.com (Bart Torvik as backup). "
                 "Lines: DraftKings via ESPN.")
-    if cbb_board.DOG_SPLIT:
+    kind = cbb_board.DOG_BET
+    if kind == "split":
         st.markdown(
-            "**How each pick is bet (1 unit):** favourites go all on the moneyline. Underdogs split the unit "
-            "between the moneyline and the spread so that **losing outright but covering breaks even**: "
-            "spread stake = 1 ÷ (1 + b) and moneyline stake = b ÷ (1 + b), where *b* is what the spread pays "
-            "per unit (0.909 at −110). An outright win pays on both; failing to cover loses the unit.")
+            "**How each pick is bet (1 unit), the combo:** underdogs bet the spread and put what it would win "
+            "on the moneyline, so **losing outright but covering breaks even**: spread stake = 1 ÷ (1 + b) and "
+            "moneyline stake = b ÷ (1 + b), where *b* is what the spread pays per unit (0.909 at −110). An "
+            "outright win pays on both; failing to cover loses the unit. Favourites (if turned on) go all on "
+            "the moneyline.")
+    elif kind == "spread":
+        st.markdown("**How each pick is bet:** underdogs 1 unit on the spread (favourites, if turned on, "
+                    "1 unit on the moneyline).")
     else:
         st.markdown("**How each pick is bet:** 1 unit on the moneyline.")
 
