@@ -900,7 +900,34 @@ pick "moved our way" when the market made our side more likely to win before tip
 """
 
 
+def _featured(top):
+    """(day, picks) for the Top 3 cards: today's if locked, else the latest day."""
+    today = datetime.now(cd.ET).date()
+    day = today if (top["game_date"] == today).any() else top["game_date"].max()
+    return day, top[top["game_date"] == day].sort_values("rank")
+
+
+def _render_pick(r, plays, bet):
+    """One redesigned Top 3 card plus its 'why' drop-down."""
+    import mm_ui
+    checks = _checks(r)
+    tip = (r["tip_time"].tz_convert(cd.ET).strftime("tips %-I:%M %p ET")
+           if r["status"] == "pending" and pd.notna(r.get("tip_time")) else "")
+    st.markdown(mm_ui.pick_card(r, checks, (str(r["game_id"]), r["side"]) in plays, tip),
+                unsafe_allow_html=True)
+    you = bet and (r["game_date"], str(r["team"]).lower()) in bet
+    with st.expander("Why the model picked it" + (" · 💵 you bet it" if you else "")):
+        st.markdown(reason_sentence(r))
+        recap = recap_sentence(r)
+        if recap:
+            st.markdown(f"**Recap:** {recap}")
+        if checks:
+            st.markdown(mm_ui.checks_list(checks), unsafe_allow_html=True)
+        st.caption(f"The bet: {bet_line(r)}")
+
+
 def render_board():
+    import mm_ui
     bet = _bet_keys()
     if PAUSED:
         st.warning("The Machine Model is paused by the admin: no new plays or Top 3 picks are being "
@@ -908,60 +935,98 @@ def render_board():
     if SPLIT_SQL_MISSING["flag"]:
         st.warning("Underdog split bets aren't being saved yet, so picks are recorded as plain moneyline "
                    "bets. Run `db/split_bets.sql` in the Supabase SQL editor.")
+    mm_ui.css()
 
-    with st.expander("ℹ️ How the Machine Model picks its bets"):
-        st.markdown(how_picks_are_chosen())
-
-    st.markdown("### 🎯 MACHINE Top 3")
-    st.caption(f"Every day at {TOP3_LOCK_HOUR} AM ET the MACHINE MODEL locks in its 3 best-edge "
-               "games (in a price lane with model value, ranked by check points, then value). "
-               "Every pick is a 1-unit bet at the locked price and never changes. "
-               "Tap a pick for why the model chose it and, once it's final, a recap.")
     top = _load_or_explain("machine_top3", "db/machine_top3.sql")
-    if top is not None:
-        if top.empty:
-            st.info("No Top 3 picks yet. The first set locks in at the next daily check.")
-        else:
-            top, rec = _record(top)
+    board = _load_or_explain("model_plays", "db/model_plays.sql")
+    board_rec = board_at = None
+    if board is not None and not board.empty:
+        board, board_rec = _record(board)
+        btw = two_way_frame(board)
+        board_at = approach_table(btw) if not btw.empty else None
+    plays = set() if board is None or board.empty else set(zip(board["game_id"].astype(str), board["side"]))
+
+    if top is not None and top.empty:
+        st.info("No Top 3 picks yet. The first set locks in at the next daily check.")
+    if top is not None and not top.empty:
+        top, rec = _record(top)
+        tw = two_way_frame(top)
+        at = approach_table(tw) if not tw.empty else None
+        graded = top[top["status"].isin(["won", "lost", "push"])].sort_values(["game_date", "rank"])
+        form = [float(u) for u in graded["units"].tail(10)]
+
+        # 1. The owner's chosen strategy, then the two headline records.
+        if at is not None:
+            s = at.loc["Favourites ML + underdogs spread"]
+            st.markdown(mm_ui.hero("Your strategy · Top 3", s["Record"], float(s["Units"]),
+                                   float(str(s["ROI"]).rstrip("%")),
+                                   "Favourites on the moneyline, underdogs on the spread", form),
+                        unsafe_allow_html=True)
+            waiting = int(tw[~tw["fav"]]["ats_u"].isna().sum())
+            if waiting:
+                st.caption(f"{waiting} underdog pick{'s' if waiting != 1 else ''} without a spread price "
+                           "yet are left out of this record.")
+            items = [("Top 3 · moneyline", at.loc["Moneyline only", "Record"],
+                      float(at.loc["Moneyline only", "Units"]))]
+            if board_at is not None:
+                items.append(("Checklist plays", board_at.loc["Moneyline only", "Record"],
+                              float(board_at.loc["Moneyline only", "Units"])))
+            st.markdown(mm_ui.tiles(items), unsafe_allow_html=True)
+
+        # 2. Today's (or the latest) Top 3 as cards.
+        day, picks = _featured(top)
+        today = datetime.now(cd.ET).date()
+        mm_ui.heading(f"Top 3 · {day:%b %-d}",
+                      "Today" if day == today else f"Next lock after {TOP3_LOCK_HOUR} AM ET")
+        for r in picks.to_dict("records"):
+            _render_pick(r, plays, bet)
+
+        # 3. The same picks bet four ways, and the last few days.
+        if at is not None:
+            mm_ui.heading("Bet approaches", "Same Top 3 picks, 1u each")
+            st.markdown(mm_ui.approach_bars(
+                [(name, float(v["Units"]), int(v["Picks"])) for name, v in at.iterrows() if v["Picks"]]),
+                unsafe_allow_html=True)
+        earlier = top[top["game_date"] != day]
+        if (earlier["status"].isin(["won", "lost", "push"])).any():
+            mm_ui.heading("Recent picks", "Graded as bet")
+            st.markdown(mm_ui.recent_list(earlier), unsafe_allow_html=True)
+
+        with st.expander("Top 3: full record, tables and every pick"):
             st.caption("As bet: favourites 1u on the moneyline; underdogs split so losing but covering breaks even.")
-            _metrics(rec)
+            st.markdown(mm_ui.tiles([
+                ("Record · as bet", f"{rec['w']}-{rec['l']}" + (f"-{rec['p']}" if rec["p"] else ""), rec["units"]),
+                ("ROI · as bet", f"{rec['roi']:+.1f}%", f"{rec['pending']} pending")]), unsafe_allow_html=True)
             render_two_way(top)
-            top = top.sort_values(["game_date", "rank"], ascending=[False, True])
-            today = datetime.now(cd.ET).date()
-            todays = top[top["game_date"] == today]
-            if not todays.empty:
-                st.markdown("**Today's picks**")
-                render_pick_cards(todays, bet, with_rank=True)
-            earlier = top[top["game_date"] != today]
-            if not earlier.empty:
-                st.markdown("**Previous picks**")
-                show_all = len(earlier) > 15 and st.checkbox(
-                    f"Show all {len(earlier)} previous picks", key="top3_all")
-                render_pick_cards(earlier, bet, with_rank=True, limit=None if show_all else 15)
-            graded = top[top["status"].isin(["won", "lost", "push"])]
-            by_day = graded.groupby("game_date").agg(
+            ordered = top.sort_values(["game_date", "rank"], ascending=[False, True])
+            show_all = len(ordered) > 15 and st.checkbox(f"Show all {len(ordered)} picks", key="top3_all")
+            render_pick_cards(ordered, bet, with_rank=True, limit=None if show_all else 15)
+            g = top[top["status"].isin(["won", "lost", "push"])]
+            by_day = g.groupby("game_date").agg(
                 Picks=("id", "count"), Won=("units", lambda u: (u > 0).sum()),
                 Lost=("units", lambda u: (u < 0).sum()), Even=("units", lambda u: (u == 0).sum()),
-                Units=("units", "sum"))
-            by_day = by_day.sort_index()
+                Units=("units", "sum")).sort_index()
             by_day["Running units"] = by_day["Units"].cumsum().round(2)
             by_day["Units"] = by_day["Units"].round(2)
             by_day.index = [d.strftime("%b %-d") for d in by_day.index]
-            with st.expander("Day by day"):
-                st.dataframe(by_day.iloc[::-1], width="stretch")
+            st.markdown("**Day by day**")
+            st.dataframe(by_day.iloc[::-1], width="stretch")
 
-    st.markdown("### 📋 Every checklist play")
-    st.caption("Every game that met the checklist, as a 1-unit bet at the price the model found it.")
-    board = _load_or_explain("model_plays", "db/model_plays.sql")
-    if board is None:
-        return
-    if board.empty:
-        st.info("No plays logged yet. They appear as soon as a game meets the checklist.")
-        return
-    board, rec = _record(board)
-    _metrics(rec)
-    render_two_way(board)
-    show_all = len(board) > 20 and st.checkbox(f"Show all {len(board)} plays", key="plays_all")
-    render_pick_cards(board, bet, limit=None if show_all else 20)
+    # 4. Every checklist play, condensed.
+    if board is not None:
+        mm_ui.heading("Every checklist play", "Logged the moment a game qualifies")
+        if board.empty:
+            st.info("No plays logged yet. They appear as soon as a game meets the checklist.")
+        else:
+            r = board_rec
+            st.markdown(mm_ui.tiles([
+                ("Record · as bet", f"{r['w']}-{r['l']}" + (f"-{r['p']}" if r["p"] else ""), r["units"]),
+                ("ROI · as bet", f"{r['roi']:+.1f}%", f"{r['pending']} pending")]), unsafe_allow_html=True)
+            with st.expander("Checklist plays: tables and every pick"):
+                render_two_way(board)
+                show_all = len(board) > 20 and st.checkbox(f"Show all {len(board)} plays", key="plays_all")
+                render_pick_cards(board, bet, limit=None if show_all else 20)
     if not auth_store.signed_in():
         st.caption("Sign in and import your Juice Reel bets (Profile → Real Bets) to see which picks you bet (💵).")
+    with st.expander("ℹ️ How the Machine Model picks its bets"):
+        st.markdown(how_picks_are_chosen())

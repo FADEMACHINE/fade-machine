@@ -210,6 +210,22 @@ st.markdown("""
         font-weight: 700; line-height: 1.3;
     }
 
+    /* Less dead space above the header on every screen size */
+    [data-testid="stMainBlockContainer"], .block-container { padding-top: 2.2rem !important; }
+
+    /* ===== Compact top bar (brand + Steel pill) ===== */
+    .fm-topbar { display:flex; align-items:center; justify-content:space-between; gap:12px;
+        padding: 4px 0 14px 0; border-bottom: 1px solid #1f1f1f; margin-bottom: 14px; }
+    .fm-brand { display:flex; align-items:center; gap:10px; min-width:0; }
+    .fm-brand-name { font-family: var(--font-display); font-weight:700; font-size:1.55rem; line-height:1.05;
+        text-transform:uppercase; letter-spacing:.02em; color: var(--text); }
+    .fm-brand-tag { font-size:.78rem; color: var(--muted); margin-top:2px; }
+    .fm-steel-pill { display:inline-flex; align-items:center; gap:8px; padding:6px 12px; border-radius:999px;
+        border:1px solid #4a0f0c; background:#1a0605; white-space:nowrap; }
+    .fm-steel-pill span { font-size:.68rem; font-weight:600; letter-spacing:.08em; color:#b3b3b3; }
+    .fm-steel-pill b { font-family: var(--font-mono); font-size:.95rem; color: var(--text); }
+    @media (max-width: 640px) { .fm-brand-tag { display:none; } .fm-brand-name { font-size:1.3rem; } }
+
     /* ===== Fade-bar divider — the app's signature section separator ===== */
     .fade-divider {
         height: 3px; border-radius: 999px; margin: 10px 0 22px 0;
@@ -1717,23 +1733,21 @@ else:
         display_name = profile.get("display_name", st.session_state.username)
         steel_balance = profile.get("steel_balance", 0)
 
-# Header — title/tagline and the Steel chip share one row on desktop and
-# stack (Streamlit's own responsive column behavior) on narrow screens.
-hero_left, hero_right = st.columns([3, 1])
-with hero_left:
-    st.title("🎯 FADE MACHINE")
-    st.caption("NFL Trends • Odds • Props • Fantasy Rankings • Steel Bets")
-with hero_right:
-    if st.session_state.authenticated:
-        st.markdown(
-            f"""<div style='display:flex;justify-content:flex-end;padding-top:10px'>
-            <div class='steel-balance-bar'>
-            <div class='steel-label'>Steel Balance</div>
-            <div class='steel-amount'>{steel_balance}</div>
-            </div></div>""",
-            unsafe_allow_html=True,
-        )
-st.markdown('<div class="fade-divider"></div>', unsafe_allow_html=True)
+# Header — one compact bar (brand mark, name, Steel pill) so content starts
+# near the top of a phone screen instead of a third of the way down.
+_steel_pill = (f"<span class='fm-steel-pill'><span>STEEL</span><b>{steel_balance:,}</b></span>"
+               if st.session_state.authenticated else "")
+st.markdown(
+    f"""<div class='fm-topbar'>
+    <div class='fm-brand'>
+      <svg width='28' height='28' viewBox='0 0 26 26' aria-hidden='true'><circle cx='13' cy='13' r='11' fill='none'
+      stroke='#e10600' stroke-width='2.5'/><circle cx='13' cy='13' r='6' fill='none' stroke='#e10600'
+      stroke-width='2.5'/><circle cx='13' cy='13' r='2' fill='#f5f5f5'/></svg>
+      <div><div class='fm-brand-name'>Fade Machine</div>
+      <div class='fm-brand-tag'>College hoops model · NFL odds · Props · Fantasy</div></div>
+    </div>{_steel_pill}</div>""",
+    unsafe_allow_html=True,
+)
 
 # Live odds / props helpers (simplified for recovery)
 def fetch_live_props():
@@ -1752,10 +1766,11 @@ if st.query_params.get("studio") == "1":
 
 # Named rather than tab1..tabN so adding or removing a tab can't silently
 # shift every block below it onto the wrong panel.
-(tab_betting, tab_results, tab_trends, tab_props, tab_fantasy, tab_cbb,
+# College Hoops (the Machine Model) leads: it's the live product in season.
+(tab_cbb, tab_betting, tab_results, tab_trends, tab_props, tab_fantasy,
  tab_headlines, tab_mybets, tab_profile) = st.tabs([
-    "🎲 Betting", "📊 Results", "📈 Trends", "🏈 Props",
-    "🏆 Fantasy", "🏀 College Hoops", "📰 Headlines", "🧾 My Bets", "👤 Profile"
+    "🏀 College Hoops", "🎲 Betting", "📊 Results", "📈 Trends", "🏈 Props",
+    "🏆 Fantasy", "📰 Headlines", "🧾 My Bets", "👤 Profile"
 ], on_change="rerun")
 
 if tab_betting.open:
@@ -2108,7 +2123,7 @@ if tab_fantasy.open:
 
 if tab_cbb.open:
     with tab_cbb:
-        section_title("🏀", "College Hoops — MACHINE Ratings & March Madness")
+        section_title("🏀", "College Hoops")
         cbb_tab.render_cbb_tab()
 
 if tab_headlines.open:
@@ -2234,4 +2249,4 @@ if tab_profile.open:
                     } for t in txs]), use_container_width=True, hide_index=True)
 
 st.markdown("---")
-st.caption("FADE MACHINE • Season-long futures • Rank by prop • Prop Steel bets • Advanced fantasy models")
+st.caption("FADE MACHINE • College hoops model • NFL odds • Props • Fantasy • Play-money Steel bets")
