@@ -49,6 +49,7 @@ and never hard-code a fallback key.
 | `bet_settlement.py` | Settles open bets from The Odds API `/scores` |
 | `bet_slips.py` | Groups repeat bets into slips; the My Bets tab |
 | `bet_analytics.py` | Bet history and trend charts on the Profile tab |
+| `ui_extras.py` | Shared interactive pieces in brand style: `style_fig`/`show_fig` (Plotly), `grid` (AgGrid tables, falls back to `st.dataframe`), `lottie`/`empty_state` (animations from `assets/lottie/`) |
 | `content_engine.py` | Headlines, leaderboards and movers derived from the data |
 | `cbb_data.py` | College basketball: ESPN scoreboard fetch (no key, no Odds API credits) and the MACHINE ratings model (normal equations summed directly, cached 30 min; never build the full design matrix). Home court is pinned at `HOME_COURT` (3 pts): fitted freely it came out ~17 pts early season. `_odds_side_check` swaps prices back when ESPN flips home/away at neutral sites (the `details` string names the favourite) |
 | `cbb_edges.py` | Editable list of CBB edges flagged on the ratings and March Madness cheat sheet |

@@ -10,9 +10,11 @@ effectively one color for a red-green colorblind reader. This pair measures
 ΔE 13.9 and clears the lightness, chroma, contrast and normal-vision checks
 too. Sign is never carried by color alone: every bar and figure is labelled.
 """
-import altair as alt
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
+
+import ui_extras
 
 import bet_store
 from bet_slips import fmt_odds, american_to_implied_prob
@@ -25,24 +27,6 @@ GRID = "#333336"
 SURFACE = "#161616"
 
 MARKET_ORDER = ["Moneyline", "Spread", "Total"]
-
-
-def _base(chart_h=260):
-    return {"height": chart_h}
-
-
-def _theme(chart):
-    """Recessive axes/grid on the app's dark surface."""
-    return (
-        chart.configure_view(strokeWidth=0, fill=SURFACE)
-        .configure_axis(
-            labelColor=MUTED, titleColor=MUTED, gridColor=GRID,
-            domainColor=GRID, tickColor=GRID, labelFontSize=11, titleFontSize=11,
-            gridOpacity=0.5,
-        )
-        .configure_legend(labelColor=MUTED, titleColor=MUTED)
-        .configure_axisX(grid=False)
-    )
 
 
 def summarize(df):
@@ -81,10 +65,10 @@ def longest_streak(df):
 
 
 def cumulative_pl_chart(df):
-    """Running P/L over time — the headline trend.
+    """Running P/L over time — the headline trend (Plotly: hover, zoom, pan).
 
-    One series, so no legend: the title names it. A zero rule carries polarity
-    so the line colour doesn't have to.
+    One series, so no legend. A dashed zero line carries polarity so the line
+    colour doesn't have to; markers are teal above zero and red below.
     """
     d = df[df["is_settled"]].copy()
     if d.empty:
@@ -95,39 +79,26 @@ def cumulative_pl_chart(df):
     d["Placed"] = d["placed_at"].dt.strftime("%b %d, %Y")
     d["Play"] = d["label"].fillna(d["market"].fillna("Bet"))
 
-    zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(
-        color=GRID, strokeDash=[4, 4], size=1
-    ).encode(y="y:Q")
-
-    # Linear, not monotone: the running total only changes at each settled
-    # bet, so a smoothed curve would invent movement between them. Integer
-    # ticks for the same reason — there is no "bet 1.4".
-    x_enc = alt.X(
-        "Bet:Q", title="Settled bets (in order)",
-        scale=alt.Scale(nice=False, domainMin=1, padding=6),
-        axis=alt.Axis(tickMinStep=1, format="d"),
-    )
-    line = alt.Chart(d).mark_line(
-        color=INK, strokeWidth=2, interpolate="linear",
-    ).encode(
-        x=x_enc,
-        y=alt.Y("running_pl:Q", title="Cumulative Steel"),
-    )
-    points = alt.Chart(d).mark_circle(size=64, opacity=0).encode(
-        x=x_enc, y="running_pl:Q",
-        tooltip=[
-            alt.Tooltip("Placed:N", title="Placed"),
-            alt.Tooltip("Play:N", title="Bet"),
-            alt.Tooltip("steel_result:Q", title="Result", format="+.0f"),
-            alt.Tooltip("running_pl:Q", title="Running P/L", format="+.0f"),
-        ],
-    )
-    return _theme((zero + line + points).properties(**_base(280)))
+    fig = go.Figure()
+    fig.add_hline(y=0, line=dict(color=GRID, dash="dash", width=1))
+    # Linear, not smoothed: the total only changes at each settled bet.
+    fig.add_trace(go.Scatter(
+        x=d["Bet"], y=d["running_pl"], mode="lines+markers",
+        line=dict(color=INK, width=2),
+        marker=dict(size=7, color=[PROFIT if v >= 0 else LOSS for v in d["running_pl"]],
+                    line=dict(color=SURFACE, width=1)),
+        customdata=list(zip(d["Placed"], d["Play"], d["steel_result"])),
+        hovertemplate=("<b>%{customdata[1]}</b><br>%{customdata[0]}<br>"
+                       "Result %{customdata[2]:+.0f}<br>Running P/L %{y:+.0f}<extra></extra>"),
+    ))
+    fig.update_xaxes(title="Settled bets (in order)", dtick=max(1, len(d) // 10), showgrid=False)
+    fig.update_yaxes(title="Cumulative Steel")
+    return ui_extras.style_fig(fig, height=280)
 
 
 def pl_by_market_chart(df):
-    """Net Steel by market. Diverging fill by sign, every bar direct-labelled
-    so the sign never depends on colour."""
+    """Net Steel by market. Diverging fill by sign, every bar labelled so the
+    sign never depends on colour."""
     d = df[df["is_settled"]]
     if d.empty:
         return None
@@ -136,49 +107,22 @@ def pl_by_market_chart(df):
            .reset_index().rename(columns={"market": "Market"}))
     if g.empty:
         return None
-    g["sign"] = g["net"].apply(lambda v: "Profit" if v >= 0 else "Loss")
-    g["lab"] = g["net"].apply(lambda v: f"{v:+.0f}")
-
-    # Explicit category order, and the *same* y encoding on every layer. A
-    # sort of "-x" can't resolve across layers, and layering in a rule with no
-    # y encoding collapses the shared band scale — both put every bar on one
-    # row instead of its own.
-    order = g.sort_values("net", ascending=False)["Market"].tolist()
-    y_enc = alt.Y("Market:N", title=None, sort=order)
-
-    # Headroom on both ends so the direct labels sit clear of the bar and,
-    # on the negative side, don't collide with the y-axis category names.
+    g = g.sort_values("net")   # Plotly draws bottom-up, so biggest winner ends on top
+    fig = go.Figure(go.Bar(
+        x=g["net"], y=g["Market"], orientation="h",
+        marker=dict(color=[PROFIT if v >= 0 else LOSS for v in g["net"]], cornerradius=4),
+        text=[f"{v:+.0f}" for v in g["net"]], textposition="outside",
+        textfont=dict(color=INK, size=12, family="Roboto Mono, monospace"),
+        customdata=g["bets"],
+        hovertemplate="<b>%{y}</b><br>%{customdata} bets<br>Net %{x:+.0f} Steel<extra></extra>",
+        cliponaxis=False,
+    ))
     lo, hi = float(g["net"].min()), float(g["net"].max())
     span = max(abs(lo), abs(hi), 1.0)
-    domain = [min(0.0, lo) - span * 0.22, max(0.0, hi) + span * 0.15]
-
-    bars = alt.Chart(g).mark_bar(cornerRadiusEnd=4, height=22).encode(
-        y=y_enc,
-        x=alt.X("net:Q", title="Net Steel",
-                scale=alt.Scale(domain=domain, nice=False)),
-        color=alt.Color(
-            "sign:N",
-            scale=alt.Scale(domain=["Profit", "Loss"], range=[PROFIT, LOSS]),
-            legend=alt.Legend(title=None, orient="top"),
-        ),
-        tooltip=[
-            alt.Tooltip("Market:N"),
-            alt.Tooltip("bets:Q", title="Bets"),
-            alt.Tooltip("net:Q", title="Net Steel", format="+.0f"),
-        ],
-    )
-    # Two label layers so a negative bar's value sits outside its left end
-    # rather than on top of the bar.
-    pos = alt.Chart(g).transform_filter(alt.datum.net >= 0).mark_text(
-        align="left", dx=6, color=INK, fontSize=11, fontWeight="bold",
-    ).encode(y=y_enc, x=alt.X("net:Q"), text="lab:N")
-    neg = alt.Chart(g).transform_filter(alt.datum.net < 0).mark_text(
-        align="right", dx=-6, color=INK, fontSize=11, fontWeight="bold",
-    ).encode(y=y_enc, x=alt.X("net:Q"), text="lab:N")
-
-    return _theme(
-        (bars + pos + neg).properties(height=alt.Step(40))
-    )
+    fig.update_xaxes(title="Net Steel", range=[min(0.0, lo) - span * 0.25, max(0.0, hi) + span * 0.2],
+                     zeroline=True, zerolinecolor=MUTED)
+    fig.update_yaxes(showgrid=False)
+    return ui_extras.style_fig(fig, height=max(140, 48 * len(g) + 40))
 
 
 def market_breakdown_table(df):
@@ -243,7 +187,8 @@ def render_bet_history_section(username, rows=None, storage_note=None):
     if storage_note:
         st.caption(storage_note)
     if df.empty:
-        st.caption("No bets recorded yet. Every Steel bet you place is banked here.")
+        ui_extras.empty_state("No bets recorded yet. Every Steel bet you place is banked here.",
+                              key="bh_empty")
         return
 
     s = summarize(df)
@@ -273,13 +218,14 @@ def render_bet_history_section(username, rows=None, storage_note=None):
         with t1:
             c = cumulative_pl_chart(df)
             if c is not None:
-                st.caption("Cumulative Steel across settled bets, in the order they were placed.")
-                st.altair_chart(c, use_container_width=True)
+                st.caption("Cumulative Steel across settled bets, in the order they were placed. "
+                           "Hover any point for the bet; drag to zoom, double-tap to reset.")
+                ui_extras.show_fig(c, key="bh_pl_chart")
         with t2:
             c = pl_by_market_chart(df)
             if c is not None:
                 st.caption("Net Steel won or lost per market.")
-                st.altair_chart(c, use_container_width=True)
+                ui_extras.show_fig(c, key="bh_market_chart")
             bd = market_breakdown_table(df)
             if not bd.empty:
                 st.dataframe(bd, use_container_width=True, hide_index=True)

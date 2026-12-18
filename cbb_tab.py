@@ -5,6 +5,7 @@ cheat sheet flags live in cbb_edges.py (that's the file to keep tuning).
 from datetime import datetime
 
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
 import cbb_data as cd
@@ -13,6 +14,15 @@ import auth_store
 import cbb_board
 import cbb_edges
 import cbb_value
+import ui_extras
+
+
+class _noop:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
 
 
 def _rec(w, l, p=0):
@@ -85,17 +95,49 @@ def _board(games, ratings, model):
     df = pd.DataFrame(rows)
     if only_edges:
         df = df[(df["Spread edge"].abs() >= 3) | (df["Total edge"].abs() >= 3)]
-    st.dataframe(df, hide_index=True, width="stretch")
+    ui_extras.grid(df, key="cbb_board_grid", height=min(560, 60 + 42 * max(len(df), 1)), pin=["Matchup"])
     st.caption("MACHINE is the model's fair line for the home side. Spread edge > 0 means the model likes "
                "the home team more than the market; < 0 the road team. Total edge > 0 leans over. "
                "Lines are ESPN's posted numbers. Small sample = a team has fewer than "
                f"{cd.MIN_GAMES} games, so trust it less.")
 
 
+def _ratings_map(r, q=""):
+    """Every rated team placed by offense (x) vs defense (y); up-and-right is
+    better on both ends. Colour = Net, so the elite cluster glows red."""
+    hit = r["team"].str.contains(q, case=False, na=False) if q else pd.Series(False, index=r.index)
+    rec = [_rec(w, l) for w, l in zip(r["wins"], r["losses"])]
+    fig = go.Figure(go.Scatter(
+        x=r["off"], y=r["def"], mode="markers",
+        marker=dict(size=[13 if h else 7 for h in hit], color=r["net"],
+                    colorscale=[[0, "#5c5e63"], [0.55, "#8a1c14"], [1, ui_extras.RED]],
+                    line=dict(color=[ui_extras.INK if h else "rgba(0,0,0,0)" for h in hit], width=2),
+                    colorbar=dict(title=dict(text="Net", font=dict(color=ui_extras.MUTED)),
+                                  thickness=10, tickfont=dict(color=ui_extras.MUTED))),
+        customdata=list(zip(r["team"], r["rank"], rec, r["net"])),
+        hovertemplate=("<b>#%{customdata[1]} %{customdata[0]}</b> (%{customdata[2]})<br>"
+                       "Off %{x:+.1f} · Def %{y:+.1f}<br>Net %{customdata[3]:+.1f}<extra></extra>"),
+    ))
+    fig.add_hline(y=0, line=dict(color=ui_extras.GRID, dash="dot"))
+    fig.add_vline(x=0, line=dict(color=ui_extras.GRID, dash="dot"))
+    # Name the searched teams only when it's a short list, so labels don't pile up.
+    for _, t in (r[hit] if hit.sum() <= 3 else r.iloc[0:0]).iterrows():
+        fig.add_annotation(x=t["off"], y=t["def"], text=t["team"], showarrow=True, arrowcolor=ui_extras.INK,
+                           font=dict(color=ui_extras.INK, size=12), ax=0, ay=-28)
+    fig.update_xaxes(title="Offense (pts vs avg)")
+    fig.update_yaxes(title="Defense (pts vs avg)")
+    return ui_extras.style_fig(fig, height=420)
+
+
 def _ratings(r):
     q = st.text_input("Find a team", key="cbb_find")
     view = r[r["team"].str.contains(q, case=False, na=False)] if q else r
-    st.dataframe(_ratings_table(view), hide_index=True, width="stretch", height=600)
+    with st.expander("🗺️ Team map: offense vs defense", expanded=True):
+        st.caption("Each dot is a team. Up-and-right is good at both ends. Hover for details, "
+                   "drag to zoom, double-tap to reset. Teams you search for are outlined.")
+        ui_extras.show_fig(_ratings_map(r, q), key="cbb_ratings_map")
+    st.caption("Tap a column header to sort; use its menu to filter.")
+    ui_extras.grid(_ratings_table(view), key="cbb_ratings_grid", height=600, pin=["Rk", "Team"])
     st.caption("Net = points better than an average D1 team on a neutral floor (Off + Def). "
                "SOS = opponents' average Net. Built only from this season's scores.")
 
@@ -174,7 +216,7 @@ def _march(games, r, model):
     st.markdown("#### Cheat sheet: top 68")
     top = r.head(68)
     sheet = _ratings_table(top)
-    st.dataframe(sheet, hide_index=True, width="stretch", height=500)
+    ui_extras.grid(sheet, key="cbb_cheat_grid", height=500, pin=["Rk", "Team"])
     st.download_button("Download cheat sheet (CSV)", sheet.to_csv(index=False),
                        file_name=f"fade_machine_cheat_sheet_{datetime.now(cd.ET):%Y%m%d}.csv",
                        mime="text/csv", key="cbb_csv")
@@ -191,8 +233,19 @@ def _march(games, r, model):
 def render_cbb_tab():
     app_settings.apply()   # admin Master Settings drive the checklist, Top 3 and lookahead
     season = cd.season_for()
-    with st.spinner("Loading the college basketball season…"):
+    # Branded loader on the first load of the session only (the season is
+    # cached after that, so showing it on every rerun would just flicker).
+    first = not st.session_state.get("cbb_loaded_once")
+    slot = st.empty()
+    if first:
+        with slot.container():
+            ui_extras.lottie("loader", height=90, key="cbb_loader")
+            st.markdown("<div style='text-align:center;color:#a6a8ad'>Loading the college basketball "
+                        "season…</div>", unsafe_allow_html=True)
+    with st.spinner("Loading the college basketball season…") if not first else _noop():
         games, failed = cd.load_season(season)
+    slot.empty()
+    st.session_state["cbb_loaded_once"] = True
     if games.empty:
         st.info("College basketball data isn't reachable right now (ESPN scoreboard). Nothing is shown "
                 "rather than sample numbers. Try again shortly.")
