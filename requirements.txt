@@ -15,3 +15,8 @@ nfl_data_py>=0.3.2
 requests-oauthlib>=1.3.1
 anthropic>=2.0.0
 pillow>=10.1.0
+
+# Interactive UI: hover/zoom charts, sortable/filterable tables, brand animations
+plotly>=5.24.0
+streamlit-aggrid>=1.1.0
+streamlit-lottie>=0.0.5

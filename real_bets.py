@@ -13,11 +13,12 @@ is invented: every number is computed from the rows in the export.
 """
 import io
 
-import altair as alt
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
 import auth_store
+import ui_extras
 
 TEAL, RED, GREY = "#0d9488", "#e10600", "#6b6e75"
 
@@ -180,21 +181,35 @@ def _profit_chart(b):
     s = b[b["settled"]].copy()
     s["cum"] = s["profit"].cumsum()
     s["date"] = s["date_placed"].dt.tz_convert("America/New_York").dt.tz_localize(None)
-    line = alt.Chart(s).mark_line(color=GREY).encode(
-        x=alt.X("date:T", title=None), y=alt.Y("cum:Q", title="Cumulative profit ($)"),
-        tooltip=[alt.Tooltip("date:T"), alt.Tooltip("cum:Q", format="$,.2f", title="Running profit")])
-    zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(color=GREY, strokeDash=[4, 4]).encode(y="y:Q")
-    return (zero + line).properties(height=260)
+    fig = go.Figure()
+    fig.add_hline(y=0, line=dict(color=GREY, dash="dash", width=1))
+    fig.add_trace(go.Scatter(
+        x=s["date"], y=s["cum"], mode="lines", line=dict(color=GREY, width=2),
+        fill="tozeroy", fillcolor="rgba(166,168,173,0.08)",
+        hovertemplate="%{x|%b %-d, %Y}<br>Running profit $%{y:,.2f}<extra></extra>"))
+    fig.update_yaxes(title="Cumulative profit ($)", tickprefix="$")
+    fig.update_xaxes(showgrid=False, rangeslider=dict(visible=True, thickness=0.06, bgcolor="#0a0a0a"))
+    return ui_extras.style_fig(fig, height=300)
 
 
 def _roi_bars(df, label):
-    d = df.copy()
-    d["tone"] = d["ROI %"].apply(lambda v: "Profit" if v >= 0 else "Loss")
-    return alt.Chart(d).mark_bar().encode(
-        y=alt.Y(f"{label}:N", sort="-x", title=None), x=alt.X("ROI %:Q"),
-        color=alt.Color("tone:N", scale=alt.Scale(domain=["Profit", "Loss"], range=[TEAL, RED]), legend=None),
-        tooltip=[label, "Bets", "Record", alt.Tooltip("Profit:Q", format="$,.2f"), "ROI %"],
-    ).properties(height=max(120, 28 * len(d)))
+    d = df.sort_values("ROI %")
+    fig = go.Figure(go.Bar(
+        x=d["ROI %"], y=d[label].astype(str), orientation="h",
+        marker=dict(color=[TEAL if v >= 0 else RED for v in d["ROI %"].fillna(0)], cornerradius=4),
+        text=[f"{v:+.1f}%" for v in d["ROI %"].fillna(0)], textposition="outside", cliponaxis=False,
+        textfont=dict(family="Roboto Mono, monospace", size=12),
+        customdata=list(zip(d["Bets"], d["Record"], d["Profit"])),
+        hovertemplate=("<b>%{y}</b><br>%{customdata[0]} bets · %{customdata[1]}<br>"
+                       "Profit $%{customdata[2]:,.2f}<br>ROI %{x:+.1f}%<extra></extra>")))
+    roi = d["ROI %"].fillna(0)
+    lo, hi = float(roi.min()), float(roi.max())
+    span = max(abs(lo), abs(hi), 1.0)
+    # Headroom both sides so the outside labels clear the bars and the axis names.
+    fig.update_xaxes(title="ROI %", ticksuffix="%", zeroline=True, zerolinecolor="#a6a8ad",
+                     range=[min(0.0, lo) - span * 0.45, max(0.0, hi) + span * 0.35])
+    fig.update_yaxes(showgrid=False, ticklabelstandoff=6)
+    return ui_extras.style_fig(fig, height=max(150, 40 * len(d) + 60))
 
 
 def render_real_bets():
@@ -246,7 +261,7 @@ def render_real_bets():
     m[2].metric("Win rate", f"{s['win_pct']:.1f}%", "wins vs losses", delta_color="off")
     m[3].metric("Avg CLV", "—" if s["clv"] is None else f"{s['clv']:+.2f}%",
                 f"on {s['clv_n']:,} bets", delta_color="off")
-    st.altair_chart(_profit_chart(b), width="stretch")
+    ui_extras.show_fig(_profit_chart(b), key="rb_profit")
 
     straight = b[~b["parlay"]]
     t1, t2, t3, t4, t5 = st.tabs(["🏀 CBB moneylines", "By league", "By bet type", "By odds lane", "More"])
@@ -258,7 +273,7 @@ def render_real_bets():
             st.caption("No CBB moneyline bets in this export.")
         else:
             st.dataframe(ml, hide_index=True, width="stretch")
-            st.altair_chart(_roi_bars(ml, "lane"), width="stretch")
+            ui_extras.show_fig(_roi_bars(ml, "lane"), key="rb_roi_1")
         st.markdown("**CBB by bet type**")
         st.dataframe(breakdown(cbb, "market"), hide_index=True, width="stretch")
     with t2:
@@ -266,18 +281,18 @@ def render_real_bets():
         lg = breakdown(b, "league", min_n)
         st.dataframe(lg, hide_index=True, width="stretch")
         if not lg.empty:
-            st.altair_chart(_roi_bars(lg, "league"), width="stretch")
+            ui_extras.show_fig(_roi_bars(lg, "league"), key="rb_roi_2")
     with t3:
         bt = breakdown(b, "market")
         st.dataframe(bt, hide_index=True, width="stretch")
         if not bt.empty:
-            st.altair_chart(_roi_bars(bt, "market"), width="stretch")
+            ui_extras.show_fig(_roi_bars(bt, "market"), key="rb_roi_3")
     with t4:
         st.caption("Straight bets only, by the price you got.")
         lane = breakdown(straight, "lane")
         st.dataframe(lane, hide_index=True, width="stretch")
         if not lane.empty:
-            st.altair_chart(_roi_bars(lane, "lane"), width="stretch")
+            ui_extras.show_fig(_roi_bars(lane, "lane"), key="rb_roi_4")
     with t5:
         st.markdown("**By sportsbook**")
         st.dataframe(breakdown(b, "sportsbook"), hide_index=True, width="stretch")
