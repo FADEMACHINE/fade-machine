@@ -600,7 +600,19 @@ def record_lines(df):
     t = two_way_table(tw)
     out = [f"{k:<11} ML {v['Moneyline']} ({v['ML units']}u) | spread {v['Spread']} ({v['Spread units']}u)"
            for k, v in t.iterrows()]
-    out.append("Bet approaches (full season, 1u per pick):")
+    # The three models live, on Underdog Edge picks only (as on the page).
+    etw = two_way_frame(edge_picks(df))
+    if etw.empty:
+        out.append("Underdog Edge models (live): no graded Underdog Edge picks yet")
+    else:
+        out.append("Underdog Edge models (live, 1u per pick):")
+        eat = approach_table(etw)
+        for i, kind in enumerate(("mix", "spread", "moneyline"), 1):
+            name = approach_for_bet(kind)
+            v = eat.loc[name]
+            tag = "#1 " if kind == DOG_BET else ""
+            out.append(f"  {tag + name:<33} {v['Record']:>7} ({v['Units']}u, ROI {v['ROI']})")
+    out.append("Bet approaches (full season, all rules, 1u per pick):")
     for name, v in approach_table(tw).iterrows():
         out.append(f"  {name:<33} {v['Record']:>7} ({v['Units']}u, ROI {v['ROI']})")
     out += line_move_lines(line_moves(df))
