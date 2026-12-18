@@ -210,6 +210,34 @@ st.markdown("""
         font-weight: 700; line-height: 1.3;
     }
 
+    /* ===== Interaction: every control answers a hover and a tap ===== */
+    button, [role="tab"], [data-testid="stExpander"] summary, [data-baseweb="select"] > div {
+        transition: transform .12s ease, background-color .15s ease, border-color .15s ease,
+                    box-shadow .15s ease, color .15s ease;
+    }
+    .stButton button:hover, [data-testid="stFormSubmitButton"] button:hover, .stDownloadButton button:hover {
+        transform: translateY(-1px); box-shadow: 0 6px 18px rgba(225,6,0,.22); border-color: var(--accent);
+    }
+    button:active, [role="tab"]:active, [data-testid="stExpander"] summary:active { transform: scale(.97); }
+    [role="tab"]:not([aria-selected="true"]):hover { background: rgba(225,6,0,.12) !important; }
+    [data-testid="stExpander"] summary:hover { background: #1a1a1a; }
+    /* A section fades up when its tab opens */
+    [role="tabpanel"] { animation: fm-in .24s ease both; }
+    @keyframes fm-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+    /* Keep the page crisp while it updates, and show a red bar under the header instead */
+    [data-stale="true"] { opacity: 1 !important; transition: none !important; }
+    .fm-topbar { position: relative; }
+    .fm-topbar::after { content: ""; position: absolute; left: 0; bottom: -1px; height: 2px; width: 0; opacity: 0; }
+    body:has([data-testid="stStatusWidget"]) .fm-topbar::after {
+        width: 100%; opacity: 1;
+        background: linear-gradient(90deg, transparent, var(--accent), transparent);
+        background-size: 40% 100%; background-repeat: no-repeat; animation: fm-load 1s linear infinite;
+    }
+    @keyframes fm-load { from { background-position: -40% 0; } to { background-position: 140% 0; } }
+    @media (prefers-reduced-motion: reduce) {
+        *, *::after { animation: none !important; transition: none !important; }
+    }
+
     /* Less dead space above the header on every screen size */
     [data-testid="stMainBlockContainer"], .block-container { padding-top: 2.2rem !important; }
 
@@ -452,16 +480,6 @@ st.markdown("""
         font-family: var(--font-mono); font-size: 1.6rem; font-weight: 700;
         color: var(--text) !important; line-height: 1.1; margin-bottom: 8px;
     }
-    .fm-headline-row {
-        display: flex; align-items: flex-start; gap: 12px;
-        padding: 12px 4px; border-bottom: 1px solid var(--border);
-    }
-    .fm-headline-row:last-child { border-bottom: none; }
-    .fm-headline-row .fm-headline-bar {
-        width: 4px; align-self: stretch; border-radius: 999px;
-        background: linear-gradient(180deg, var(--gold), var(--accent)); flex-shrink: 0;
-    }
-    .fm-headline-row .fm-headline-text { color: var(--text) !important; font-size: 0.95rem; line-height: 1.5; }
 
     /* Touch/interaction spacing: keep adjacent radio + tag targets from crowding */
     div[data-baseweb="radio"] { gap: 10px !important; }
@@ -527,19 +545,6 @@ def section_title(icon, text):
         unsafe_allow_html=True,
     )
 
-
-COMPLETED_GAMES = [
-    {
-        "id": "hof_2026",
-        "label": "HOF Game — CAR @ ARI (Aug 6)",
-        "away": "Carolina Panthers",
-        "home": "Arizona Cardinals",
-        "away_score": 33,
-        "home_score": 30,
-        "date": "2026-08-06",
-        "notes": "Haynes King walk-off TD",
-    }
-]
 
 SAMPLE_PLAYER_PROPS = [
     {"player": 'Kyler Murray', "team": 'ARI', "pos": 'QB', "game": 'ARI vs TBD', "market": 'Pass Yds', "line": 230.5, "over": 105, "under": -125},
@@ -1749,13 +1754,8 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Live odds / props helpers (simplified for recovery)
-def fetch_live_props():
-    return []
-
-live_props = fetch_live_props()
-props_source = "live" if live_props else "sample"
-ALL_PROPS = live_props if live_props else SAMPLE_PLAYER_PROPS
+# Player props come from the sample set until a live props feed is wired in.
+ALL_PROPS = SAMPLE_PLAYER_PROPS
 
 # Private owner page: ?studio=1 swaps the tabs for the Post Studio. The odds
 # board call is the same cached one the Betting tab uses, so no extra credits.
@@ -1768,9 +1768,9 @@ if st.query_params.get("studio") == "1":
 # shift every block below it onto the wrong panel.
 # College Hoops (the Machine Model) leads: it's the live product in season.
 (tab_cbb, tab_betting, tab_results, tab_trends, tab_props, tab_fantasy,
- tab_headlines, tab_mybets, tab_profile) = st.tabs([
+ tab_mybets, tab_profile) = st.tabs([
     "🏀 College Hoops", "🎲 Betting", "📊 Results", "📈 Trends", "🏈 Props",
-    "🏆 Fantasy", "📰 Headlines", "🧾 My Bets", "👤 Profile"
+    "🏆 Fantasy", "🧾 My Bets", "👤 Profile"
 ], on_change="rerun")
 
 if tab_betting.open:
@@ -1940,17 +1940,6 @@ if tab_betting.open:
 if tab_results.open:
     with tab_results:
         section_title("📊", "Results")
-        for g in COMPLETED_GAMES:
-            with st.container(border=True):
-                st.markdown(f"<div class='fm-prop-card-meta' style='margin-bottom:2px'>{g['label']}</div>", unsafe_allow_html=True)
-                st.markdown(
-                    f"<div class='fm-prop-card-line' style='font-size:1.3rem'>{g['away']} {g['away_score']} — {g['home']} {g['home_score']}</div>",
-                    unsafe_allow_html=True,
-                )
-                if g.get("notes"):
-                    st.caption(g["notes"])
-
-        st.markdown("### Recent NFL Results")
         completed, completed_err = fetch_completed_games(limit=25)
         if completed_err == "missing_credentials":
             st.info("Add `SUPABASE_URL` and `SUPABASE_ANON_KEY` to `st.secrets` to show real historical results here.")
@@ -2035,7 +2024,7 @@ if tab_trends.open:
 if tab_props.open:
     with tab_props:
         section_title("🏈", "Player Prop Bets")
-        st.caption(f"Source: {'Live Odds API' if props_source == 'live' else 'Sample / illustrative lines (preseason)'} · Place Steel on Over/Under")
+        st.caption("Source: sample / illustrative lines · Place Steel on Over/Under")
 
         markets = sorted(set(p["market"] for p in ALL_PROPS))
         positions = sorted(set(p.get("pos", "") for p in ALL_PROPS if p.get("pos")))
@@ -2125,24 +2114,6 @@ if tab_cbb.open:
     with tab_cbb:
         section_title("🏀", "College Hoops")
         cbb_tab.render_cbb_tab()
-
-if tab_headlines.open:
-    with tab_headlines:
-        section_title("📰", "Preseason Headlines")
-        headline_trend_data, _ = load_trend_data()
-        headline_agg = content_engine.aggregate_ats(content_engine.ats_dataframe(headline_trend_data))
-        headlines = content_engine.generate_headlines(headline_agg, [], [])
-        headlines += [
-            "<b>FINAL:</b> Panthers 33, Cardinals 30 (Haynes King walk-off TD) — HOF Game Aug 6",
-            "Fantasy rankings powered by season-long futures lines",
-            "Steel betting live on player props",
-        ]
-        rows_html = "".join(
-            f"<div class='fm-headline-row'><div class='fm-headline-bar'></div>"
-            f"<div class='fm-headline-text'>{h}</div></div>"
-            for h in headlines
-        )
-        st.markdown(f"<div>{rows_html}</div>", unsafe_allow_html=True)
 
 if tab_mybets.open:
     with tab_mybets:
