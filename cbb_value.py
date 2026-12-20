@@ -42,7 +42,7 @@ RULES = {
     # lost across every game this season (-200..-300 covered 41%), so they're
     # only bet when an admin turns this on.
     "favourites": False,
-    # "Ratings agree": ratings win% minus the book's no-vig win%, in points,
+    # "Ratings agree": MACHINE power ratings win% minus the book's no-vig win%, in points,
     # needed for a play. Bigger gaps didn't win more, so the bar is agreement (0).
     "min_gap_pts": 0.0,
     # MACHINE win% = this share of the ratings model + the rest from the book's
@@ -500,23 +500,28 @@ def score_side(side, g, tv_rows, tv_proj, machine_wp, ctx, tv, game_day):
     checks.append(_check("Price lane", in_lane,
                          f"{fmt_odds(ml)} is {'in' if in_lane else 'outside'} the {lanes}"))
 
-    # 2. Model value: the ratings blended with the market, against the price
+    # 2. Model value. The gate (Underdog Edge): the MACHINE power ratings must
+    # give this side at least the market's no-vig win chance. That's the rule the
+    # backtest tested (docs/model-review-2-2026-12-18.md). The efficiency
+    # projection, blended with the market, is the MACHINE win % shown.
     implied = american_to_implied_prob(ml)
     raw = None if tv_proj is None else (tv_proj["home_wp"] if side == "home" else 1 - tv_proj["home_wp"])
+    rat = None if machine_wp is None else (machine_wp if side == "home" else 1 - machine_wp)
     mkt = market_prob(ml, g.get(f"{other}_ml"))
     wp = None if raw is None else blend(raw, mkt)
-    if wp is None:
-        checks.append(_check("Model value", None, "No efficiency rating for one of the teams"))
-        value = gap = None
+    value = None if wp is None else 100 * (wp - implied)
+    gap = None if rat is None else 100 * (rat - mkt)
+    shown = ("" if wp is None else
+             f" MACHINE {100 * wp:.1f}% (fair {fmt_odds(implied_prob_to_american(wp))}) vs book "
+             f"{100 * implied:.1f}% ({fmt_odds(ml)}): value {value:+.1f} pts")
+    if gap is None:
+        checks.append(_check("Model value", None, "No MACHINE power rating for one of the teams yet." + shown))
     else:
-        value = 100 * (wp - implied)
-        gap = 100 * (raw - mkt)
         need = RULES["min_gap_pts"]
         checks.append(_check("Model value", gap >= need,
-                             f"Ratings {100 * raw:.1f}% vs market {100 * mkt:.1f}% (no vig): ratings "
-                             f"{'agree' if gap >= need else 'disagree'} ({gap:+.1f} pts, needs {need:+g}). "
-                             f"MACHINE {100 * wp:.1f}% (fair {fmt_odds(implied_prob_to_american(wp))}) vs book "
-                             f"{100 * implied:.1f}% ({fmt_odds(ml)}): value {value:+.1f} pts"))
+                             f"MACHINE ratings {100 * rat:.1f}% vs market {100 * mkt:.1f}% (no vig): ratings "
+                             f"{'agree' if gap >= need else 'disagree'} ({gap:+.1f} pts, needs {need:+g})."
+                             + shown))
 
     # 3. Roster continuity
     checks.append(_check("Roster continuity", None,
@@ -775,10 +780,10 @@ def checklist_rows():
         ("Price lane", f"Underdog moneyline between {fmt_odds(dlo)} and {fmt_odds(dhi)}"
                        + (f", or a favourite between {fmt_odds(lo)} and {fmt_odds(hi)}" if RULES["favourites"]
                           else " (favourites aren't bet)")),
-        ("Model value", "Ratings agree: the ratings' win % (adjusted efficiency and pace) is at least the "
-                        f"book's no-vig win %" + (f" plus {RULES['min_gap_pts']:g} points" if RULES["min_gap_pts"] else "")
-                        + f". The MACHINE win % shown blends {100 * RULES['model_weight']:.0f}% ratings with "
-                        f"{100 - 100 * RULES['model_weight']:.0f}% the market"),
+        ("Model value", "Ratings agree: the MACHINE power ratings' win % (fitted on this season's scores) is at "
+                        f"least the book's no-vig win %" + (f" plus {RULES['min_gap_pts']:g} points" if RULES["min_gap_pts"] else "")
+                        + f". The MACHINE win % shown blends {100 * RULES['model_weight']:.0f}% the efficiency "
+                        f"projection (adjusted efficiency and pace) with {100 - 100 * RULES['model_weight']:.0f}% the market"),
         ("Roster continuity", "Returning minutes. Not scored yet: no free data source"),
         ("Schedule / fatigue", f"Opponent on a back-to-back or 3rd game in 4 days while we're not, or "
                                f"{RULES['rest_edge_days']}+ more days of rest"),

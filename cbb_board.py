@@ -965,10 +965,10 @@ def how_picks_are_chosen():
 **Checklist plays** (every game that qualifies, logged as soon as it does)
 1. Price lane: underdogs +{dl[0]} to +{dl[1]}""" + (f", or favourites {fl[0]} to {fl[1]}" if r["favourites"] else
    ". Favourites aren't bet: across every game this season they lost money") + f""".
-2. Ratings agree: the ratings model's win chance must be at least the market's (the book's
-   price with the vig removed){f" plus {r['min_gap_pts']:g} points" if r['min_gap_pts'] else ""}. Bigger gaps didn't win more,
-   so agreement is the bar. The MACHINE win chance shown on each pick blends
-   {r['model_weight'] * 100:.0f}% ratings with {100 - r['model_weight'] * 100:.0f}% the market.
+2. Ratings agree: the MACHINE power ratings (fitted on this season's scores) must give the team at
+   least the market's win chance (the book's price with the vig removed){f" plus {r['min_gap_pts']:g} points" if r['min_gap_pts'] else ""}.
+   Bigger gaps didn't win more, so agreement is the bar. The MACHINE win chance shown on each pick
+   blends {r['model_weight'] * 100:.0f}% the efficiency projection with {100 - r['model_weight'] * 100:.0f}% the market.
 3. Its passed checks must add up to at least {r['play_at']} points. Points per check:
 {weights}
    With free throws and turnovers at 2 points and a 2-point bar, a play needs one of those two:
