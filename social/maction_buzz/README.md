@@ -17,7 +17,8 @@ Long term, earn money from views. So every video is original (our own animation,
 - Hook in the first sentence. End on a question for the comments.
 - **The drama can be ridiculous; the facts can't.** Every score, date, record and quote comes from ESPN or a named news report. No arrests, injuries as jokes, or real people's likenesses.
 - Team names and colours only, no logos. Black, white, red `#e10600`, yellow for emphasis.
-- Voices should sound natural and conversational. The first five used the free Kokoro voices; the owner wants more natural ones from here on.
+- Voices should sound natural and conversational. The first five Reels used the free Kokoro voices. From the Ohio bowl Reel on, the owner picked vidIQ's **George** (Coach) and **Chris** (Rook), made with `vidiq_voiceover_generate` `dialogue` (1 credit per 100 characters).
+- The owner likes these characters, but if the videos don't get enough views, change the characters. Compare views before deciding, and keep the storytelling.
 
 ## Sports
 
@@ -27,7 +28,9 @@ Football now, college basketball next (MAC first, then national stories, then Ma
 
 Setup (once): `npm i @fontsource/anton @fontsource/barlow-condensed`, `pip install kokoro-onnx soundfile numpy`, and put `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the kokoro-onnx GitHub release in `voice/` as `model.onnx` and `voices.bin`. Needs Playwright and ffmpeg.
 
-1. Write `scripts/<name>.json`: each line is `[speaker C or R, words, scene, mood]`. Scenes live in `SC` in `lore.js`; team colours in `T`.
-2. `python say.py scripts/<name>.json` records the voices and writes `timing.json`.
+1. Write `scripts/<name>.json`: each line is `[speaker C or R, words, scene, mood]`. Scenes live in `SC` in `lore.js`; team colours in `T`. Extra scenes for one Reel go in their own `scenes_*.js`, loaded by `lore.html`. With `sync.py`, `@word` in a scene name becomes the moment that word is spoken.
+2. Voices, either way (both write `vo/` and `timing.json`):
+   - **George and Chris (use this):** make the dialogue with vidIQ, download the MP3 from `assets.vidiq.com`, save the result's turn timings as `[[start, duration], ...]`, then `mkdir -p vo && python sync.py <reel-id> voice.mp3 scripts/<name>.json turns.json`.
+   - Free stand-in: `python say.py scripts/<name>.json`.
 3. `node render.js still` draws one frame per scene to check.
 4. `./make.sh <reel-id>` renders `out/<reel-id>.mp4`.

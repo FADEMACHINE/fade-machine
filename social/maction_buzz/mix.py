@@ -8,7 +8,7 @@ T=lambda d:np.arange(int(d*SR))/SR
 def lp(x,k):c=np.ones(k)/k;return np.convolve(x,c,'same')
 pl=lambda f,d=.4:(np.sin(2*np.pi*f*T(d))+.35*np.sin(4*np.pi*f*T(d)))*np.exp(-T(d)*11)
 kick=np.sin(2*np.pi*(50*T(.25)+35*(1-np.exp(-T(.25)*30))/30*3))*np.exp(-T(.25)*14);hat=(lambda x:x-lp(x,6))(rng.normal(size=int(.06*SR)))*np.exp(-T(.06)*70)
-b=60/96;root={'0':57,'1':52,'2':50,'3':48,'4':55}[n[0]];hz=lambda q:440*2**((q-69)/12);prog=[0,-4,3,-2];t=0;k=0
+b=60/96;root={'0':57,'1':52,'2':50,'3':48,'4':55}.get(n[0],52);hz=lambda q:440*2**((q-69)/12);prog=[0,-4,3,-2];t=0;k=0
 while t<N/SR-.4:
     ch=root+prog[(k//8)%4];mn=[0,7,12,15,12,7,3,7][k%8];add(m,pl(hz(ch+mn+12)),t,.22)
     if k%8==0:add(m,np.sin(2*np.pi*hz(ch-12)*T(b*3.6))*np.exp(-T(b*3.6)*1.1),t,.35)
@@ -22,11 +22,11 @@ for L in D['lines']:
     s=L['scene'];t0=max(0,L['t0']-.06)
     if s!=last:
         add(fx,wh,max(0,t0-.12),1.5)
-        k=s.split(':')[0];o={'td':1.9,'fumble':2.6,'fg':2.3}.get(k)
+        k=s.split(':')[0];o={'td':1.9,'fumble':2.6,'fg':2.3,'clipwin':0,'perfect':0}.get(k)
         if s=='fumble:late':add(fx,boom,t0+6.315,.6);o=None
         if s.startswith('card:IOWA,25'):o=.9
-        if o:add(fx,roar,t0+o,1.5);add(fx,boom,t0+o,.35)
-        if k in('vs','boss','curse','bigU'):add(fx,boom,t0+(.45 if k=='vs' else 0),.6)
+        if o is not None:add(fx,roar,t0+o,1.5);add(fx,boom,t0+o,.35)
+        if k in('vs','boss','curse','bigU','ice','wmu'):add(fx,boom,t0+(.45 if k=='vs' else 0),.6)
         last=s
     if L['mood']=='shock':add(fx,horn(196),t0,.05);add(fx,horn(208),t0,.05)
 e=np.sqrt(lp(v**2,4801));duck=1-.6*np.clip(e/.08,0,1);a=v+.24*m*lp(duck,2401)+.55*fx*(.55+.45*duck);a=np.tanh(a*.95)
