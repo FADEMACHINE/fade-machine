@@ -27,6 +27,15 @@ for L in D['lines']:
         if s.startswith('card:IOWA,25'):o=.9
         if o is not None:add(fx,roar,t0+o,1.5);add(fx,boom,t0+o,.35)
         if k in('vs','boss','curse','bigU','ice','wmu'):add(fx,boom,t0+(.45 if k=='vs' else 0),.6)
+        try:hits=[float(q) for q in s.split(':')[1].split(',')]
+        except (IndexError,ValueError):hits=[]
+        if k in('graves','killer'):
+            for q in hits:add(fx,boom,t0+q,.6)
+        if k=='pick':
+            for q in hits[1:]:add(fx,pl(880,.3),t0+q,.5);add(fx,boom,t0+q,.3)
+        if k=='comeback':add(fx,roar,t0+hits[2]+.45,1.5);add(fx,boom,t0+hits[2]+.45,.5)
+        if k in('crime','survivor'):add(fx,boom,t0+(hits[0] if hits else 0),.7)
+        if k=='party':add(fx,roar,t0,1)
         last=s
     if L['mood']=='shock':add(fx,horn(196),t0,.05);add(fx,horn(208),t0,.05)
 e=np.sqrt(lp(v**2,4801));duck=1-.6*np.clip(e/.08,0,1);a=v+.24*m*lp(duck,2401)+.55*fx*(.55+.45*duck);a=np.tanh(a*.95)

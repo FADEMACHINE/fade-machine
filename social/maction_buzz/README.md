@@ -33,6 +33,7 @@ Setup (once): `npm i @fontsource/anton @fontsource/barlow-condensed`, `pip insta
 1. Write `scripts/<name>.json`: each line is `[speaker C or R, words, scene, mood]`. Scenes live in `SC` in `lore.js`; team colours in `T`. Extra scenes for one Reel go in their own `scenes_*.js`, loaded by `lore.html`. With `sync.py`, `@word` in a scene name becomes the moment that word is spoken.
 2. Voices, either way (both write `vo/` and `timing.json`):
    - **George and Chris (use this):** make the dialogue with vidIQ, download the MP3 from `assets.vidiq.com`, save the result's turn timings as `[[start, duration], ...]`, then `mkdir -p vo && python sync.py <reel-id> voice.mp3 scripts/<name>.json turns.json`.
+   - Better sync, and no blocked download: run `vidiq_edit_media` on the voiceover link twice (1 credit each), `extract_audio` as wav and `transcribe_media` for real word times, then `python sync_words.py <reel-id> voice.wav scripts/<name>.json scripts/<name>.words.txt`. It speeds speech up less (1.06x), so it sounds more natural.
    - Free stand-in: `python say.py scripts/<name>.json`.
 3. `node render.js still` draws one frame per scene to check.
 4. `./make.sh <reel-id>` renders `out/<reel-id>.mp4`.
