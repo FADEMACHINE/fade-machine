@@ -14,7 +14,9 @@ Long term, earn money from views. So every video is original (our own animation,
 
 - Two original cartoon hosts: the Coach (over-dramatic, over-explains everything) and Rook (deadpan sidekick who asks what the viewer is thinking).
 - Real games told as over-the-top lore: feuds, curses, ghosts, final bosses. One central idea per video, a running joke, and a callback at the end.
-- Hook in the first sentence. End on a question for the comments.
+- **Open cold on a huge on-screen hook, mid-argument** (the owner asked for this on Dec 28, 2026). Start with the `hook:` scene in `lore.js` and a line from the middle of the story, readable with the sound off from the first frame, then go back to the beginning. The top bar carries the hook too, not a label like "The CFP group chat".
+- The hosts tell the story. The owner turned down having the teams talk instead.
+- End on a question for the comments.
 - **The drama can be ridiculous; the facts can't.** Every score, date, record and quote comes from ESPN or a named news report. No arrests, injuries as jokes, or real people's likenesses.
 - Team names and colours only, no logos. Black, white, red `#e10600`, yellow for emphasis.
 - Voices should sound natural and conversational. The first five Reels used the free Kokoro voices. From the Ohio bowl Reel on, the owner picked vidIQ's **George** (Coach) and **Chris** (Rook), made with `vidiq_voiceover_generate` `dialogue` (1 credit per 100 characters).

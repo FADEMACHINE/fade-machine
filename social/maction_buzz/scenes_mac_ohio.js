@@ -21,3 +21,5 @@ desert(t,T0,a){const g=X.createLinearGradient(0,205,0,1012);g.addColorStop(0,'#2
  if(a[0]=='1')tag('Sat Jan 2 · 4:30 PM ET · The CW',540,930,66,DARK,'#fff')},
 perfect(t,T0){SC.desert(t+1,T0,[]);hero(330,800,85,'OHIO',{t:T0,arms:'up',mood:'smug'});hero(750,800,85,'NDSU',{t:T0,arms:'up',mood:'smug',flip:1,crown:1})}
 });
+
+window.PROP={clipboard:(x,y,t)=>clipb(x,y,115,.12+Math.sin(t*6)*.1)};
