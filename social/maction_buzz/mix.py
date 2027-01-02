@@ -37,6 +37,9 @@ for L in D['lines']:
         if k in('crime','survivor'):add(fx,boom,t0+(hits[0] if hits else 0),.7)
         if k=='party':add(fx,roar,t0,1)
         last=s
+    if 'fx' in L:                       # meme sound on a word: "fx":"boing@word" in the script, sounds in sfx/
+        q=wave.open(f"sfx/{L['fx'][0]}.wav");y=np.frombuffer(q.readframes(q.getnframes()),'<i2').reshape(-1,q.getnchannels()).mean(1)/32768.;r=q.getframerate()
+        y=np.interp(np.arange(int(len(y)*SR/r))*r/SR,np.arange(len(y)),y)[:int(1.8*SR)];y=y*np.minimum(1,np.arange(len(y))[::-1]/(.15*SR));add(fx,y/np.abs(y).max(),L['fx'][1],.55)
     if L['mood']=='shock':add(fx,horn(196),t0,.05);add(fx,horn(208),t0,.05)
 e=np.sqrt(lp(v**2,4801));duck=1-.6*np.clip(e/.08,0,1);a=v+.24*m*lp(duck,2401)+.55*fx*(.55+.45*duck);a=np.tanh(a*.95)
 o=wave.open(f'vo/{n}.mix.wav','w');o.setparams((1,2,SR,0,'NONE',''));o.writeframes((a/np.abs(a).max()*.95*32767).astype('<i2').tobytes());print(n,'mixed',round(N/SR,1))
