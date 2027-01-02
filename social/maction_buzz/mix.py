@@ -23,6 +23,7 @@ for L in D['lines']:
     if s!=last:
         add(fx,wh,max(0,t0-.12),1.5)
         k=s.split(':')[0];o={'td':1.9,'fumble':2.6,'fg':2.3,'clipwin':0,'perfect':0}.get(k)
+        if k=='td' and s.count(',')==6:o=float(s.split(',')[-1])
         if s=='fumble:late':add(fx,boom,t0+6.315,.6);o=None
         if s.startswith('card:IOWA,25'):o=.9
         if o is not None:add(fx,roar,t0+o,1.5);add(fx,boom,t0+o,.35)
