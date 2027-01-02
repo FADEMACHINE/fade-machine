@@ -65,6 +65,7 @@ and never hard-code a fallback key.
 | `db/*.sql` | Supabase schema — run by hand in the Supabase SQL editor |
 | `scripts/daily_model_check.py` | Run by `.github/workflows/daily-model-check.yml`. GitHub drops most cron runs, so a Claude scheduled task dispatches it with `auto=true` at ~10:40 AM, 4:40 PM and 11:40 PM ET; a few backup crons remain. Scores only when the Top 3 is due and unlocked, at the 4 PM rescan, or when started by a person (`auto` off); otherwise grades. Prints both records to the log. Needs `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `CBBD_API_KEY` as GitHub repo secrets |
 | `scripts/load_historical_data.py` | One-off nflverse → Supabase loader, not part of the app |
+| `social/maction_buzz/` | Animated story Reels for Instagram @maction_buzz (college football, then college basketball). Not part of the app. Read its README for the house style, goals and how to make one |
 
 Helper modules are imported by `app.py` and must not import `app.py` back
 (circular import).
